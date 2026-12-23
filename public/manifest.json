@@ -1,16 +1,15 @@
 {
     "name": "EzzPrint",
     "short_name": "EzzPrint",
-    "description": "Smart Print Management Solution",
+    "description": "Lay your photos on the sheet at their true size and print them on as little paper as possible.",
     "start_url": "/",
     "display": "standalone",
-    "background_color": "#ffffff",
-    "theme_color": "#4F46E5",
+    "background_color": "#0A4739",
+    "theme_color": "#0A4739",
     "icons": [
-        {
-            "src": "/favicon.svg",
-            "sizes": "192x192 512x512",
-            "type": "image/svg+xml"
-        }
+        { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" },
+        { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+        { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+        { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
     ]
 }

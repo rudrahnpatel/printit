@@ -3,13 +3,49 @@
 @tailwind utilities;
 
 @layer base {
+    /* The app is a cutting mat. Light theme: green mat. Dark theme: black mat. */
+    :root {
+        --mat: 15 99 80;
+        --panel: 10 71 57;
+        --steel: 211 218 215;
+        --fg: 255 255 255;
+        --mute: 201 225 215;
+        --line: 228 242 235;
+        --accent: 255 160 92;
+        --danger: 255 190 170;
+        --track: rgb(228 242 235 / .45);
+        --thumb: #FF7A1A;
+    }
+
+    .dark {
+        --mat: 30 36 34;
+        --panel: 17 21 20;
+        --steel: 190 199 195;
+        --mute: 184 198 192;
+    }
+
+    /* Light objects lying on the mat: the steel ruler, paper. */
+    .on-steel,
+    .on-paper {
+        --fg: 16 32 28;
+        --mute: 56 72 66;
+        --line: 16 32 28;
+        --accent: 138 52 0;
+        --danger: 150 32 10;
+        --track: rgb(16 32 28 / .35);
+        --thumb: #C24E00;
+    }
+
+    .dark .on-steel {
+        --thumb: #A84300;
+    }
+
     html {
         -webkit-text-size-adjust: 100%;
     }
 
     body {
-        font-family: 'Outfit', sans-serif;
-        @apply bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100;
+        @apply font-sans bg-panel text-fg;
         -webkit-font-smoothing: antialiased;
         -webkit-tap-highlight-color: transparent;
         /* The app manages its own scrolling, so stop the page itself from
@@ -52,22 +88,67 @@
         scrollbar-gutter: stable both-edges;
     }
 
+    /* The mat's grid is real: one small square is 1 cm at the current zoom,
+       lined up with the corner of the first sheet (--mat-x/y). */
+    .mat-grid {
+        --big: rgb(228 242 235 / .3);
+        --small: rgb(228 242 235 / var(--small-line, .12));
+        background-color: rgb(var(--mat));
+        background-image:
+            linear-gradient(var(--big) 1px, transparent 1px),
+            linear-gradient(90deg, var(--big) 1px, transparent 1px),
+            linear-gradient(var(--small) 1px, transparent 1px),
+            linear-gradient(90deg, var(--small) 1px, transparent 1px);
+        background-size:
+            calc(var(--cm) * 5) calc(var(--cm) * 5), calc(var(--cm) * 5) calc(var(--cm) * 5),
+            var(--cm) var(--cm), var(--cm) var(--cm);
+        background-position: var(--mat-x, 0) var(--mat-y, 0);
+        background-attachment: local;
+    }
+
+    .dark .mat-grid {
+        --big: rgb(228 242 235 / .2);
+        --small: rgb(228 242 235 / calc(var(--small-line, .12) * .7));
+    }
+
+    /* A dashed cut line just inside the edge, like a coupon. */
+    .cut-edge {
+        position: relative;
+    }
+
+    .cut-edge::after {
+        content: '';
+        position: absolute;
+        inset: 5px;
+        border: 2px dashed currentColor;
+        border-radius: 1px;
+        pointer-events: none;
+    }
+
+    /* Square off the icon strokes to match the lettering. */
+    .lucide {
+        stroke-linecap: square;
+        stroke-linejoin: miter;
+    }
+
     /* --px is one screen pixel in sheet space (set per zoom level). */
     .sheet-item:focus-visible {
-        outline: calc(var(--px) * 2) solid theme('colors.indigo.400');
+        outline: calc(var(--px) * 2) solid theme('colors.handle');
         z-index: 20;
     }
 
     /* Touch screens keep :hover on the last thing tapped. */
     @media (hover: hover) {
         .sheet-item:hover {
-            outline: calc(var(--px) * 2) solid theme('colors.indigo.400');
+            outline: calc(var(--px) * 2) solid theme('colors.handle');
             z-index: 20;
         }
     }
 
     .sheet-item.is-selected {
-        outline: calc(var(--px) * 3) solid theme('colors.indigo.600');
+        /* The white underlay keeps the dashes readable on any photo. */
+        box-shadow: 0 0 0 calc(var(--px) * 3) #fff;
+        outline: calc(var(--px) * 3) dashed theme('colors.handle');
         z-index: 30;
     }
 
@@ -102,24 +183,36 @@
         background: transparent;
     }
 
+    /* --fill is how far along the slider is (set inline). */
     input[type="range"]::-webkit-slider-runnable-track {
-        @apply h-2 rounded-full bg-zinc-200 dark:bg-zinc-700;
+        height: 4px;
+        background: linear-gradient(to right, var(--thumb) var(--fill, 0%), var(--track) var(--fill, 0%));
     }
 
     input[type="range"]::-moz-range-track {
-        @apply h-2 rounded-full bg-zinc-200 dark:bg-zinc-700;
+        height: 4px;
+        background: linear-gradient(to right, var(--thumb) var(--fill, 0%), var(--track) var(--fill, 0%));
     }
 
+    /* The thumb is a knife handle with a grip line. */
     input[type="range"]::-webkit-slider-thumb {
         -webkit-appearance: none;
         appearance: none;
-        margin-top: -6px;
-        @apply w-5 h-5 rounded-full bg-indigo-600 border-2 border-white dark:border-zinc-900 shadow-md cursor-pointer;
+        width: 14px;
+        height: 26px;
+        margin-top: -11px;
+        border-radius: 2px;
+        background: linear-gradient(theme('colors.ink'), theme('colors.ink')) center / 2px 12px no-repeat var(--thumb);
+        cursor: pointer;
     }
 
     input[type="range"]::-moz-range-thumb {
-        @apply w-5 h-5 rounded-full bg-indigo-600 border-2 border-white dark:border-zinc-900 shadow-md cursor-pointer;
-        border-width: 2px;
+        width: 14px;
+        height: 26px;
+        border: 0;
+        border-radius: 2px;
+        background: linear-gradient(theme('colors.ink'), theme('colors.ink')) center / 2px 12px no-repeat var(--thumb);
+        cursor: pointer;
     }
 }
 
@@ -134,7 +227,7 @@
 }
 
 ::-webkit-scrollbar-thumb {
-    @apply bg-zinc-300 dark:bg-zinc-700 rounded-full hover:bg-zinc-400 dark:hover:bg-zinc-600;
+    @apply bg-line/30 hover:bg-line/50;
 }
 
 @media (prefers-reduced-motion: reduce) {
