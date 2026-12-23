@@ -22,6 +22,59 @@
     .app-container {
         height: 100vh;
         height: 100dvh;
+        display: grid;
+        grid-template:
+            "header" auto
+            "main" minmax(0, 1fr)
+            "panel" auto
+            "nav" auto / minmax(0, 1fr);
+        /* Clear notches, rounded corners and the home indicator. */
+        padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    }
+
+    @media (orientation: landscape) and (max-height: 499.98px) {
+        .app-container {
+            grid-template:
+                "nav header header" auto
+                "nav main panel" minmax(0, 1fr) / auto minmax(0, 1fr) auto;
+        }
+    }
+
+    @media (min-width: 768px) and (min-height: 500px) {
+        .app-container {
+            grid-template: "panel main" minmax(0, 1fr) / auto minmax(0, 1fr);
+        }
+    }
+
+    /* Reserving the gutter stops "fit" from oscillating as the scrollbar
+       appears and disappears. */
+    .preview-scroll {
+        scrollbar-gutter: stable both-edges;
+    }
+
+    /* --px is one screen pixel in sheet space (set per zoom level). */
+    .sheet-item:hover,
+    .sheet-item:focus-visible {
+        outline: calc(var(--px) * 2) solid theme('colors.indigo.400');
+        z-index: 20;
+    }
+
+    .sheet-item.is-selected {
+        outline: calc(var(--px) * 3) solid theme('colors.indigo.600');
+        z-index: 30;
+    }
+
+    @media not all and (min-width: 768px) and (min-height: 500px) {
+        .panel-enter {
+            animation: panel-enter 0.2s ease-out;
+        }
+    }
+
+    @keyframes panel-enter {
+        from {
+            opacity: 0;
+            transform: translateY(1rem);
+        }
     }
 
     /* The stepper supplies its own +/- controls. */
