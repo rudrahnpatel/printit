@@ -53,10 +53,17 @@
     }
 
     /* --px is one screen pixel in sheet space (set per zoom level). */
-    .sheet-item:hover,
     .sheet-item:focus-visible {
         outline: calc(var(--px) * 2) solid theme('colors.indigo.400');
         z-index: 20;
+    }
+
+    /* Touch screens keep :hover on the last thing tapped. */
+    @media (hover: hover) {
+        .sheet-item:hover {
+            outline: calc(var(--px) * 2) solid theme('colors.indigo.400');
+            z-index: 20;
+        }
     }
 
     .sheet-item.is-selected {

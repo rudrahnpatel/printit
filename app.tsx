@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import {
     Upload,
     Printer,
     Settings,
     Trash2,
     RotateCcw,
+    Ruler,
     Layout,
     AlertCircle,
     Scaling,
@@ -199,7 +200,7 @@ const THEME_META: Record<Theme, { icon: React.ElementType, label: string, short:
 };
 
 type Tab = 'settings' | 'sequence';
-type FitMode = 'page' | 'width' | null; // null = manual zoom
+type FitMode = 'page' | 'width' | 'real' | null; // null = manual zoom
 
 interface RemovedImage {
     image: BinImage;
@@ -208,6 +209,46 @@ interface RemovedImage {
 
 /** Height of the "Sheet 1 · 8 images" caption above each sheet, incl. its margin. */
 const SHEET_LABEL_PX = 28;
+
+/** Thickness of the cm rulers along the top and left of each sheet. */
+const RULER_PX = 18;
+
+/** Every bank card, PAN card and driving licence is this size (ISO/IEC 7810 ID-1). */
+const CARD_MM = { width: 85.6, height: 53.98, radius: 3.18 };
+
+/** The printed check line needs this much margin to sit in. */
+const CHECK_LINE_MM = 50;
+const CHECK_LINE_MARGIN_MM = 8;
+
+const SCREEN_KEY = 'ezzprint-screen-px-per-mm';
+const REMIND_KEY = 'ezzprint-print-reminder';
+const CHECK_LINE_KEY = 'ezzprint-check-line';
+
+const readStored = (key: string) => {
+    try { return localStorage.getItem(key); } catch { return null; }
+};
+const writeStored = (key: string, value: string) => {
+    try { localStorage.setItem(key, value); } catch { /* private mode: just not remembered */ }
+};
+
+const round1 = (v: number) => Math.round(v * 10) / 10;
+const sizeMM = (w: number, h: number) => `${round1(w)} × ${round1(h)} mm`;
+const sizeInches = (w: number, h: number) => `${(w / 25.4).toFixed(1)} × ${(h / 25.4).toFixed(1)} in`;
+
+/** Everyday things to compare a print with. Longest side first, in mm. */
+const FAMILIAR: [string, number, number][] = [
+    ['a passport photo', 45, 35],
+    ['a bank card', CARD_MM.width, CARD_MM.height],
+    ['a postcard', 148, 105],
+    ['a 4×6 photo', 152.4, 101.6],
+    ['half an A4 sheet', 210, 148.5],
+];
+const familiarSize = (w: number, h: number) => {
+    const [long, short] = [Math.max(w, h), Math.min(w, h)];
+    const off = ([, l, s]: [string, number, number]) => Math.max(Math.abs(long / l - 1), Math.abs(short / s - 1));
+    const best = [...FAMILIAR].sort((a, b) => off(a) - off(b))[0];
+    return off(best) <= 0.1 ? best[0] : null;
+};
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
@@ -405,6 +446,186 @@ function PaperPicker({ value, onChange }: { value: PaperKey, onChange: (v: Paper
     );
 }
 
+/** cm ruler. `mark` highlights the span of the selected image. */
+const SheetRuler = React.memo(function SheetRuler({ lengthMM, scale, vertical = false, markStart, markLength }: {
+    lengthMM: number, scale: number, vertical?: boolean, markStart?: number, markLength?: number
+}) {
+    const mm = PX_PER_MM * scale;
+    const labelEvery = [1, 2, 5, 10].find((cm) => cm * 10 * mm >= 20) ?? 10;
+    const tickEvery = mm >= 3 ? 1 : mm >= 0.9 ? 5 : 10;
+    let ticks = '';
+    const labels: number[] = [];
+    for (let at = 0; at <= lengthMM; at += tickEvery) {
+        const size = at % 10 === 0 ? 6 : at % 5 === 0 ? 4 : 2;
+        const pos = (at * mm).toFixed(2);
+        ticks += vertical ? `M${RULER_PX} ${pos}h${-size}` : `M${pos} ${RULER_PX}v${-size}`;
+        if (at % (labelEvery * 10) === 0 && at > 0 && (lengthMM - at) * mm > 6) labels.push(at);
+    }
+    const length = lengthMM * mm;
+    return (
+        <svg
+            aria-hidden="true"
+            className="block text-zinc-500 dark:text-zinc-400"
+            width={vertical ? RULER_PX : length}
+            height={vertical ? length : RULER_PX}
+        >
+            {markStart !== undefined && markLength !== undefined && (
+                <rect
+                    className="fill-indigo-200 dark:fill-indigo-500/50"
+                    {...(vertical
+                        ? { x: 0, y: markStart * mm, width: RULER_PX, height: markLength * mm }
+                        : { x: markStart * mm, y: 0, width: markLength * mm, height: RULER_PX })}
+                />
+            )}
+            <path d={ticks} stroke="currentColor" strokeWidth={1} fill="none" />
+            {labels.map((at) => (
+                <text
+                    key={at}
+                    className="fill-current"
+                    fontSize={9}
+                    textAnchor="middle"
+                    {...(vertical ? { x: 6, y: at * mm + 3 } : { x: at * mm, y: 9 })}
+                >
+                    {at / 10}
+                </text>
+            ))}
+        </svg>
+    );
+});
+
+/** Width and height drawn on the image itself, at a constant on-screen size. */
+function DimensionMarks({ width, height, scale }: { width: number, height: number, scale: number }) {
+    const w = width * PX_PER_MM * scale;
+    const h = height * PX_PER_MM * scale;
+    const label = 'absolute px-1.5 py-0.5 rounded bg-indigo-600 text-white text-xs leading-none font-semibold tabular-nums whitespace-nowrap';
+    return (
+        <div
+            aria-hidden="true"
+            className="no-print absolute top-0 left-0 pointer-events-none z-10"
+            style={{ width: w, height: h, transform: `scale(${1 / scale})`, transformOrigin: 'top left' }}
+        >
+            {w >= 64 && h >= 28 && (
+                <>
+                    <span className="absolute top-3 inset-x-0 border-t border-indigo-600" />
+                    <span className={`${label} top-3 left-1/2 -translate-x-1/2 -translate-y-1/2`}>{round1(width)} mm</span>
+                </>
+            )}
+            {h >= 84 && w >= 64 && (
+                <>
+                    <span className="absolute left-3 inset-y-0 border-l border-indigo-600" />
+                    <span className={`${label} left-3 top-1/2 -translate-x-1/2 -translate-y-1/2 -rotate-90`}>{round1(height)} mm</span>
+                </>
+            )}
+        </div>
+    );
+}
+
+/** Printed in the bottom margin, so the real print size can be measured. */
+function CheckLine({ left, top }: { left: number, top: number }) {
+    const ticks = Array.from({ length: CHECK_LINE_MM / 10 + 1 }, (_, cm) => {
+        const end = cm === 0 || cm * 10 === CHECK_LINE_MM;
+        return `M${cm * 10} ${end ? 0 : 1}V${end ? 4 : 3}`;
+    }).join('');
+    return (
+        <svg
+            className="check-line absolute overflow-visible"
+            role="img"
+            aria-label="5 cm check line"
+            viewBox="0 0 80 4"
+            style={{ left: `${left}mm`, top: `${top}mm`, width: '80mm', height: '4mm' }}
+        >
+            <path d={`M0 2H${CHECK_LINE_MM}${ticks}`} stroke="#18181b" strokeWidth={0.2} fill="none" />
+            <text x={CHECK_LINE_MM + 2} y={2.9} fontSize={2.6} fill="#18181b">This line is 5 cm</text>
+        </svg>
+    );
+}
+
+function Modal({ open, onClose, title, className = '', children }: {
+    open: boolean, onClose: () => void, title: string, className?: string, children: React.ReactNode
+}) {
+    const ref = useRef<HTMLDialogElement>(null);
+    useLayoutEffect(() => {
+        const dialog = ref.current;
+        if (!dialog) return;
+        if (open && !dialog.open) dialog.showModal();
+        if (!open && dialog.open) dialog.close();
+    }, [open]);
+    return (
+        <dialog
+            ref={ref}
+            aria-label={title}
+            onClose={onClose}
+            onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+            className={`no-print w-[calc(100vw-1.5rem)] max-w-none max-h-[calc(100dvh-1.5rem)] rounded-2xl bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-2xl backdrop:bg-black/50 ${className}`}
+        >
+            {open && children}
+        </dialog>
+    );
+}
+
+const PRIMARY = `h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-900 ${FOCUS}`;
+const SECONDARY = `h-11 px-4 rounded-xl border border-zinc-300 dark:border-zinc-700 text-sm font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 flex items-center justify-center gap-2 transition-colors ${FOCUS}`;
+
+/**
+ * Browsers cannot know how big a screen physically is, so the user matches an
+ * outline to a real card. The controls sit above the outline: they stay put
+ * while it grows, and stay reachable while a card is held over it.
+ */
+function CalibrateScreen({ initial, onSave, onCancel }: { initial: number, onSave: (pxPerMM: number) => void, onCancel: () => void }) {
+    const [pxPerMM, setPxPerMM] = useState(initial);
+    const [areaWidth, setAreaWidth] = useState(Infinity);
+    const areaRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        const update = () => setAreaWidth(areaRef.current?.clientWidth ?? Infinity);
+        update();
+        window.addEventListener('resize', update);
+        return () => window.removeEventListener('resize', update);
+    }, []);
+    const cut = CARD_MM.width * pxPerMM > areaWidth;
+    const set = (v: number) => setPxPerMM(clamp(v, 2.5, 8));
+    return (
+        <div className="flex flex-col land:flex-row">
+            <div className="contents land:block land:w-72 land:shrink-0">
+                <div className="px-5 pt-5 space-y-2">
+                    <h2 className="text-lg font-bold">Match your screen</h2>
+                    <p className={`text-sm leading-relaxed ${MUTED}`}>
+                        Hold a bank card, PAN card or driving licence sideways, flat on the drawing. Move the slider until
+                        {cut ? ' the drawing is exactly as tall as your card.' : ' the drawing is exactly as big as your card.'}
+                    </p>
+                </div>
+                {/* Sticky, so on short phones the whole card and the slider fit together. */}
+                <div className="sticky top-0 z-10 bg-white dark:bg-zinc-900 px-5 pt-2 pb-4 space-y-2">
+                    <div className="flex items-center gap-1 -mx-2">
+                        <button type="button" onClick={() => set(pxPerMM * 0.995)} aria-label="Drawing slightly smaller" className={ICON_BUTTON}>
+                            <Minus className="w-4 h-4" />
+                        </button>
+                        <input type="range" aria-label="Drawing size" min={2.5} max={8} step={0.01} value={pxPerMM} onChange={(e) => set(Number(e.target.value))} className={`${RANGE} min-w-0 flex-1`} />
+                        <button type="button" onClick={() => set(pxPerMM * 1.005)} aria-label="Drawing slightly bigger" className={ICON_BUTTON}>
+                            <Plus className="w-4 h-4" />
+                        </button>
+                    </div>
+                    <div className="flex gap-2">
+                        <button type="button" onClick={onCancel} className={SECONDARY}>Cancel</button>
+                        <button type="button" onClick={() => onSave(pxPerMM)} className={`${PRIMARY} flex-1`}>It matches</button>
+                    </div>
+                </div>
+            </div>
+            <div ref={areaRef} className="flex-1 min-w-0 overflow-hidden flex justify-center items-center py-4 bg-zinc-100 dark:bg-zinc-950">
+                <div
+                    data-testid="card"
+                    aria-hidden="true"
+                    className="relative shrink-0 bg-indigo-600"
+                    style={{ width: CARD_MM.width * pxPerMM, height: CARD_MM.height * pxPerMM, borderRadius: CARD_MM.radius * pxPerMM }}
+                >
+                    <span className="absolute rounded bg-amber-300" style={{ left: '22%', top: '34%', width: '13%', height: '17%' }} />
+                    <span className="absolute rounded-full bg-white/50" style={{ left: '22%', top: '66%', width: '56%', height: '5%' }} />
+                    <span className="absolute rounded-full bg-white/50" style={{ left: '22%', top: '78%', width: '32%', height: '4%' }} />
+                </div>
+            </div>
+        </div>
+    );
+}
+
 /** --- MAIN APP --------------------------------------------------------- */
 
 export default function PrintNest() {
@@ -440,6 +661,16 @@ export default function PrintNest() {
             return 'system';
         }
     });
+
+    // Real-size view: device pixels per mm, so browser zoom does not break it.
+    const [screenPxPerMM, setScreenPxPerMM] = useState<number | null>(() => {
+        const saved = Number(readStored(SCREEN_KEY));
+        return saved > 0 && Number.isFinite(saved) ? saved : null;
+    });
+    const [pixelRatio, setPixelRatio] = useState(() => window.devicePixelRatio || 1);
+    const [dialog, setDialog] = useState<'calibrate' | 'print' | null>(null);
+    const [remindBeforePrint, setRemindBeforePrint] = useState(() => readStored(REMIND_KEY) !== 'off');
+    const [checkLine, setCheckLine] = useState(() => readStored(CHECK_LINE_KEY) === 'on');
 
     // Preview zoom
     const [fitMode, setFitMode] = useState<FitMode>('page');
@@ -538,8 +769,8 @@ export default function PrintNest() {
 
         const update = () => {
             const style = getComputedStyle(el);
-            const width = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-            const height = el.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - SHEET_LABEL_PX;
+            const width = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - RULER_PX;
+            const height = el.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - SHEET_LABEL_PX - RULER_PX;
             if (width <= 0) return;
             const byWidth = width / (currentPaper.width * PX_PER_MM);
             const byHeight = height / (currentPaper.height * PX_PER_MM);
@@ -555,7 +786,30 @@ export default function PrintNest() {
         return () => observer.disconnect();
     }, [currentPaper.width, currentPaper.height]);
 
-    const previewScale = fitMode ? fitScale[fitMode] : zoom;
+    useEffect(() => {
+        const update = () => setPixelRatio(window.devicePixelRatio || 1);
+        window.addEventListener('resize', update);
+        return () => window.removeEventListener('resize', update);
+    }, []);
+
+    useEffect(() => writeStored(REMIND_KEY, remindBeforePrint ? 'on' : 'off'), [remindBeforePrint]);
+    useEffect(() => writeStored(CHECK_LINE_KEY, checkLine ? 'on' : 'off'), [checkLine]);
+
+    const realScale = screenPxPerMM ? screenPxPerMM / pixelRatio / PX_PER_MM : 1;
+    const previewScale = fitMode === 'real' ? realScale : fitMode ? fitScale[fitMode] : zoom;
+
+    const showRealSize = () => {
+        if (screenPxPerMM) setFitMode('real');
+        else setDialog('calibrate');
+    };
+
+    const saveCalibration = (cssPxPerMM: number) => {
+        const physical = cssPxPerMM * pixelRatio;
+        setScreenPxPerMM(physical);
+        writeStored(SCREEN_KEY, String(physical));
+        setDialog(null);
+        setFitMode('real');
+    };
 
     const setManualZoom = (next: number) => {
         setFitMode(null);
@@ -569,7 +823,7 @@ export default function PrintNest() {
             document.getElementById(`sheet-${selectedImageId}`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         });
         return () => cancelAnimationFrame(frame);
-    }, [selectedImageId]);
+    }, [selectedImageId, fitMode]);
 
     // --- HANDLERS ---
 
@@ -703,6 +957,18 @@ export default function PrintNest() {
 
     // --- PACKING ---
 
+    /** Physical size in mm before the image's own scale is applied. */
+    const baseSize = useCallback((img: BinImage) => {
+        if (!useUniformSize) {
+            const factor = globalScale / 100;
+            return { width: img.originalWidth * factor, height: img.originalHeight * factor };
+        }
+        const aspectRatio = img.originalWidth / img.originalHeight;
+        return aspectRatio > 1
+            ? { width: targetSize, height: targetSize / aspectRatio }
+            : { width: targetSize * aspectRatio, height: targetSize };
+    }, [useUniformSize, globalScale, targetSize]);
+
     const packedPages = useMemo<PackedImage[][]>(() => {
         if (images.length === 0) return [];
 
@@ -714,26 +980,9 @@ export default function PrintNest() {
 
         // 1. Resolve each image to its physical print size
         const todoList = images.map((img) => {
-            let finalW = img.originalWidth;
-            let finalH = img.originalHeight;
-
-            if (useUniformSize) {
-                const aspectRatio = img.originalWidth / img.originalHeight;
-                if (aspectRatio > 1) {
-                    finalW = targetSize;
-                    finalH = targetSize / aspectRatio;
-                } else {
-                    finalH = targetSize;
-                    finalW = targetSize * aspectRatio;
-                }
-            } else {
-                const scaleFactor = globalScale / 100;
-                finalW = img.originalWidth * scaleFactor;
-                finalH = img.originalHeight * scaleFactor;
-            }
-
-            finalW *= img.scale;
-            finalH *= img.scale;
+            const base = baseSize(img);
+            let finalW = base.width * img.scale;
+            let finalH = base.height * img.scale;
 
             // Shrink to fit the printable area. When rotation is on, take the
             // better of the two orientations so a wide image is not needlessly
@@ -796,7 +1045,7 @@ export default function PrintNest() {
         if (currentPageImages.length > 0) pages.push(currentPageImages);
 
         return pages;
-    }, [images, paperSize, margin, gap, allowRotation, globalScale, useUniformSize, targetSize, sortStrategy, maxMargin]);
+    }, [images, paperSize, margin, gap, allowRotation, baseSize, sortStrategy, maxMargin]);
 
     // --- DERIVED ---
 
@@ -825,13 +1074,20 @@ export default function PrintNest() {
     const selectedImage = images.find((i) => i.id === selectedImageId);
     const selectedPlaced = selectedImageId ? placedById.get(selectedImageId) : undefined;
 
-    const handlePrint = useCallback(() => {
+    const printNow = useCallback(() => {
         if (images.length === 0) return;
+        setDialog(null);
         setShowMobilePanel(false);
         setSelectedImageId(null);
         // Let React flush the selection chrome out of the DOM before printing.
         setTimeout(() => window.print(), 120);
     }, [images.length]);
+
+    const handlePrint = useCallback(() => {
+        if (images.length === 0) return;
+        if (remindBeforePrint) setDialog('print');
+        else printNow();
+    }, [images.length, remindBeforePrint, printNow]);
 
     // --- KEYBOARD SHORTCUTS ---
     useEffect(() => {
@@ -842,6 +1098,7 @@ export default function PrintNest() {
                 target.tagName === 'TEXTAREA' || target.isContentEditable
             );
 
+            if (dialog) return; // the dialog handles its own keys
             if (e.key === 'Escape') {
                 if (selectedImageId) setSelectedImageId(null);
                 else setShowMobilePanel(false);
@@ -859,7 +1116,7 @@ export default function PrintNest() {
         };
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-    }, [selectedImageId, showMobilePanel, removeImage, handlePrint, images.length]);
+    }, [selectedImageId, showMobilePanel, removeImage, handlePrint, images.length, dialog]);
 
     // --- RENDER ---
 
@@ -870,6 +1127,27 @@ export default function PrintNest() {
     // On phones the image editor replaces the panel while an image is selected.
     const mobilePanelOpen = showMobilePanel && !selectedImage;
     const selectedPercent = selectedImage ? Math.round(selectedImage.scale * 100) : 100;
+
+    const printableWidth = currentPaper.width - safeMargin * 2;
+    const printableHeight = currentPaper.height - safeMargin * 2;
+    const checkLineFits = safeMargin >= CHECK_LINE_MARGIN_MM && printableWidth >= CHECK_LINE_MM;
+    const checkLineHint = checkLineFits
+        ? 'Measure it on the print. If it is 5 cm, every image is the size shown here.'
+        : `Needs a margin of at least ${CHECK_LINE_MARGIN_MM} mm and a ${CHECK_LINE_MM} mm wide print area.`;
+    const shrunk = Array.from(placedById.values()).filter((img) => img.clamped);
+
+    // Largest scale of the selected image that still fits on the paper.
+    const selectedBase = selectedImage ? baseSize(selectedImage) : null;
+    const selectedMaxScale = selectedBase
+        ? Math.max(
+            Math.min(printableWidth / selectedBase.width, printableHeight / selectedBase.height),
+            allowRotation ? Math.min(printableHeight / selectedBase.width, printableWidth / selectedBase.height) : 0
+        )
+        : 1;
+    const setSelectedSide = (side: 'width' | 'height', mm: number) => {
+        if (selectedImage && selectedBase) updateImageScale(selectedImage.id, Math.min(mm / selectedBase[side], selectedMaxScale));
+    };
+    const selectedLike = selectedPlaced ? familiarSize(selectedPlaced.width, selectedPlaced.height) : null;
 
     const setSelectedPercent = (percent: number) => {
         if (selectedImage) updateImageScale(selectedImage.id, clamp(percent, 10, 200) / 100);
@@ -907,10 +1185,11 @@ export default function PrintNest() {
             {([
                 { mode: 'page' as const, label: 'Fit sheet', Icon: Maximize },
                 { mode: 'width' as const, label: 'Fit width', Icon: MoveHorizontal },
+                { mode: 'real' as const, label: 'Real size', Icon: Ruler },
             ]).map(({ mode, label, Icon }) => (
                 <button
                     key={mode}
-                    onClick={() => setFitMode(mode)}
+                    onClick={() => (mode === 'real' ? showRealSize() : setFitMode(mode))}
                     aria-pressed={fitMode === mode}
                     aria-label={label}
                     title={label}
@@ -1033,6 +1312,7 @@ export default function PrintNest() {
                                         min={20}
                                         max={maxTargetSize}
                                         onChange={setTargetSize}
+                                        hint={`${round1(targetSize / 10)} cm, or ${(targetSize / 25.4).toFixed(1)} inches`}
                                     />
                                 ) : (
                                     <SliderRow
@@ -1079,6 +1359,27 @@ export default function PrintNest() {
                                             : 'Placed in the order shown under Images.'}
                                     </p>
                                 </div>
+                            </section>
+
+                            <section className="space-y-3 pt-5 border-t border-zinc-100 dark:border-zinc-800">
+                                <SectionTitle icon={Ruler}>Exact size</SectionTitle>
+                                <ToggleRow
+                                    id="check-line"
+                                    label="Print a 5 cm check line"
+                                    hint={checkLineHint}
+                                    checked={checkLine}
+                                    onChange={setCheckLine}
+                                />
+                                <ToggleRow
+                                    id="print-reminder"
+                                    label="Remind me before printing"
+                                    hint="Shows the printer settings that keep sizes exact"
+                                    checked={remindBeforePrint}
+                                    onChange={setRemindBeforePrint}
+                                />
+                                <button type="button" onClick={() => setDialog('calibrate')} className={`${SECONDARY} w-full`}>
+                                    {screenPxPerMM ? 'Match my screen again' : 'Match my screen to real size'}
+                                </button>
                             </section>
 
                             {/* Desktop has a theme button in the toolbar instead. */}
@@ -1150,7 +1451,7 @@ export default function PrintNest() {
                                                 <span className="flex-1 min-w-0">
                                                     <span className="block text-sm font-medium text-zinc-800 dark:text-zinc-100 truncate">{img.name}</span>
                                                     <span className={`block text-xs tabular-nums truncate ${MUTED}`}>
-                                                        {placed && `${placed.width.toFixed(0)} × ${placed.height.toFixed(0)} mm`}
+                                                        {placed && sizeMM(placed.width, placed.height)}
                                                         {placed && stats.pages > 1 && ` · Sheet ${placed.pageIndex + 1}`}
                                                         {img.scale !== 1 && ` · ${(img.scale * 100).toFixed(0)}%`}
                                                     </span>
@@ -1242,6 +1543,15 @@ export default function PrintNest() {
                     </div>
                 </div>
 
+                {fitMode === 'real' && hasImages && (
+                    <div className="no-print shrink-0 min-h-[2.5rem] pl-4 desk:pl-5 pr-2 flex items-center justify-between gap-2 bg-indigo-50 dark:bg-indigo-950 text-indigo-900 dark:text-indigo-100 text-xs">
+                        <span><strong className="font-semibold">Real size.</strong> Hold a ruler to the screen to check.</span>
+                        <button type="button" onClick={() => setDialog('calibrate')} className={`h-9 px-3 shrink-0 rounded-lg font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-900 transition-colors ${FOCUS}`}>
+                            Adjust
+                        </button>
+                    </div>
+                )}
+
                 <div className="print-stage relative flex-1 min-h-0">
                     {/* Scroll surface */}
                     <div
@@ -1283,15 +1593,26 @@ export default function PrintNest() {
                             </button>
                         ) : (
                             <div className="print-container m-auto min-w-full flex flex-wrap gap-x-8 gap-y-6">
-                                {packedPages.map((pageImages, pageIdx) => (
+                                {packedPages.map((pageImages, pageIdx) => {
+                                    const marked = pageImages.find((img) => img.id === selectedImageId);
+                                    return (
                                     <div
                                         key={pageIdx}
                                         className="page-wrapper mx-auto shrink-0"
-                                        style={{ width: paperWidthPx * previewScale }}
+                                        style={{ width: paperWidthPx * previewScale + RULER_PX }}
                                     >
-                                        <div className={`no-print h-5 mb-2 flex items-center justify-between gap-2 text-xs whitespace-nowrap ${MUTED}`}>
+                                        <div className={`no-print h-5 mb-2 flex items-center justify-between gap-2 text-xs whitespace-nowrap ${MUTED}`} style={{ marginLeft: RULER_PX }}>
                                             <span className="font-semibold text-zinc-700 dark:text-zinc-300">Sheet {pageIdx + 1}</span>
                                             {paperWidthPx * previewScale > 130 && <span>{plural(pageImages.length, 'image')}</span>}
+                                        </div>
+
+                                        <div className="no-print" style={{ marginLeft: RULER_PX }}>
+                                            <SheetRuler
+                                                lengthMM={currentPaper.width}
+                                                scale={previewScale}
+                                                markStart={marked && marked.x + safeMargin}
+                                                markLength={marked?.renderWidth}
+                                            />
                                         </div>
 
                                         {/* The outer block reserves the scaled footprint so the
@@ -1300,8 +1621,17 @@ export default function PrintNest() {
                                             (works in Firefox, unlike the old CSS `zoom` hack). */}
                                         <div
                                             className="page-block relative"
-                                            style={{ height: paperHeightPx * previewScale }}
+                                            style={{ height: paperHeightPx * previewScale, marginLeft: RULER_PX }}
                                         >
+                                            <div className="no-print absolute top-0" style={{ left: -RULER_PX }}>
+                                                <SheetRuler
+                                                    vertical
+                                                    lengthMM={currentPaper.height}
+                                                    scale={previewScale}
+                                                    markStart={marked && marked.y + safeMargin}
+                                                    markLength={marked?.renderHeight}
+                                                />
+                                            </div>
                                             <div
                                                 className="sheet-scaler absolute top-0 left-0"
                                                 style={{
@@ -1351,7 +1681,7 @@ export default function PrintNest() {
                                                                 width: `${img.renderWidth}mm`,
                                                                 height: `${img.renderHeight}mm`,
                                                             }}
-                                                            title={`${img.name} (${Math.round(img.width)} × ${Math.round(img.height)} mm)`}
+                                                            title={`${img.name} (${sizeMM(img.width, img.height)})`}
                                                         >
                                                             {img.rotated ? (
                                                                 <img
@@ -1370,15 +1700,24 @@ export default function PrintNest() {
                                                             ) : (
                                                                 <img src={img.src} alt="" className="w-full h-full object-cover block" />
                                                             )}
+                                                            {selectedImageId === img.id && (
+                                                                <DimensionMarks width={img.renderWidth} height={img.renderHeight} scale={previewScale} />
+                                                            )}
                                                         </div>
                                                     ))}
+
+                                                    {/* One line is enough: all sheets print at the same scale. */}
+                                                    {checkLine && checkLineFits && pageIdx === 0 && (
+                                                        <CheckLine left={safeMargin} top={currentPaper.height - safeMargin + 0.5} />
+                                                    )}
                                                 </div>
                                             </div>
                                         </div>
                                     </div>
-                                ))}
+                                    );
+                                })}
                                 {/* Room to scroll the last sheet clear of the floating editor. */}
-                                {selectedImage && <div className="hidden desk:block no-print w-full h-14" aria-hidden="true" />}
+                                {selectedImage && <div className="hidden desk:block no-print w-full h-24 xl:h-14" aria-hidden="true" />}
                             </div>
                         )}
                     </div>
@@ -1415,47 +1754,77 @@ export default function PrintNest() {
                         aria-label={`Edit ${selectedImage.name}`}
                         className="no-print shrink-0 z-40 bg-white dark:bg-zinc-900 px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-1
                             border-t border-zinc-200 dark:border-zinc-800 land:flex-nowrap
-                            desk:absolute desk:bottom-4 desk:left-1/2 desk:-translate-x-1/2 desk:w-[min(26rem,calc(100%-2rem))] lg:desk:w-[min(40rem,calc(100%-2rem))]
-                            desk:rounded-2xl desk:border desk:shadow-xl lg:desk:flex-nowrap"
+                            desk:absolute desk:bottom-4 desk:left-1/2 desk:-translate-x-1/2 desk:w-[min(28rem,calc(100%-2rem))] xl:desk:w-[min(47rem,calc(100%-2rem))]
+                            desk:rounded-2xl desk:border desk:shadow-xl xl:desk:flex-nowrap"
                     >
                         <img src={selectedImage.src} alt="" className="w-11 h-11 shrink-0 object-cover rounded-lg bg-zinc-100" />
                         <div className="flex-1 min-w-0">
                             <p className="text-sm font-semibold truncate">{selectedImage.name}</p>
                             {selectedPlaced && (
                                 <p className={`text-xs tabular-nums truncate ${MUTED}`}>
-                                    {selectedPlaced.width.toFixed(0)} × {selectedPlaced.height.toFixed(0)} mm
                                     {selectedPlaced.clamped && (
                                         <span className="text-amber-700 dark:text-amber-400 font-medium">
-                                            {' '}· <AlertCircle className="inline w-3 h-3 -mt-0.5" aria-hidden="true" /> Largest that fits
+                                            <AlertCircle className="inline w-3 h-3 -mt-0.5" aria-hidden="true" /> Largest that fits ·{' '}
                                         </span>
                                     )}
+                                    {selectedLike && `Like ${selectedLike} · `}
+                                    {sizeInches(selectedPlaced.width, selectedPlaced.height)}
                                 </p>
                             )}
                         </div>
 
-                        <div className="order-last w-full flex items-center gap-1 land:order-none land:w-64 lg:desk:order-none lg:desk:w-60">
-                            <button onClick={() => setSelectedPercent(selectedPercent - 5)} disabled={selectedPercent <= 10} aria-label="Smaller" className={ICON_BUTTON}>
-                                <Minus className="w-4 h-4" />
-                            </button>
-                            <input
-                                type="range"
-                                aria-label="Image scale"
-                                aria-valuetext={`${selectedPercent}%`}
-                                min={10}
-                                max={200}
-                                step={5}
-                                value={selectedPercent}
-                                onChange={(e) => setSelectedPercent(Number(e.target.value))}
-                                className={`${RANGE} min-w-0 flex-1`}
-                            />
-                            <button onClick={() => setSelectedPercent(selectedPercent + 5)} disabled={selectedPercent >= 200} aria-label="Bigger" className={ICON_BUTTON}>
-                                <Plus className="w-4 h-4" />
-                            </button>
-                            <span className="w-11 shrink-0 text-right text-sm font-semibold tabular-nums">{selectedPercent}%</span>
+                        <div className="order-last w-full flex items-center gap-2 land:order-none land:w-auto xl:desk:order-none xl:desk:w-auto">
+                            {selectedPlaced && selectedBase && (
+                                <div role="group" aria-label="Printed size in mm" className="flex items-center h-9 touch:h-10 shrink-0 pr-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 focus-within:border-indigo-500 focus-within:ring-1 focus-within:ring-indigo-500">
+                                    {(['width', 'height'] as const).map((side) => (
+                                        <React.Fragment key={side}>
+                                            {side === 'height' && <span className={`text-xs ${MUTED}`}>×</span>}
+                                            <NumberField
+                                                id={`selected-${side}`}
+                                                label={`Printed ${side} in mm`}
+                                                value={round1(selectedPlaced[side])}
+                                                min={round1(selectedBase[side] * 0.1)}
+                                                max={Math.floor(selectedBase[side] * selectedMaxScale * 10) / 10}
+                                                onChange={(mm) => setSelectedSide(side, mm)}
+                                                className="w-14 h-full font-semibold"
+                                            />
+                                        </React.Fragment>
+                                    ))}
+                                    <span className={`text-xs select-none ${MUTED}`}>mm</span>
+                                </div>
+                            )}
+                            <div className="flex-1 min-w-0 flex items-center land:w-44 land:flex-none xl:desk:w-48 xl:desk:flex-none">
+                                <button onClick={() => setSelectedPercent(selectedPercent - 5)} disabled={selectedPercent <= 10} aria-label="Smaller" className={ICON_BUTTON}>
+                                    <Minus className="w-4 h-4" />
+                                </button>
+                                <input
+                                    type="range"
+                                    aria-label="Image scale"
+                                    aria-valuetext={`${selectedPercent}%`}
+                                    min={10}
+                                    max={200}
+                                    step={5}
+                                    value={selectedPercent}
+                                    onChange={(e) => setSelectedPercent(Number(e.target.value))}
+                                    className={`${RANGE} min-w-0 flex-1`}
+                                />
+                                <button onClick={() => setSelectedPercent(selectedPercent + 5)} disabled={selectedPercent >= 200} aria-label="Bigger" className={ICON_BUTTON}>
+                                    <Plus className="w-4 h-4" />
+                                </button>
+                            </div>
                         </div>
 
                         <div className="flex items-center shrink-0">
-                            <button onClick={() => setSelectedPercent(100)} disabled={selectedPercent === 100} aria-label="Reset size" title="Reset size" className={ICON_BUTTON}>
+                            <button
+                                onClick={() => (fitMode === 'real' ? setFitMode('page') : showRealSize())}
+                                aria-pressed={fitMode === 'real'}
+                                aria-label="See real size on screen"
+                                title="See real size on screen"
+                                className={`${ICON_BUTTON} ${fitMode === 'real' ? '!bg-indigo-50 dark:!bg-indigo-500/15 !text-indigo-600 dark:!text-indigo-300' : ''}`}
+                            >
+                                <Ruler className="w-4 h-4" />
+                            </button>
+                            <button onClick={() => setSelectedPercent(100)} disabled={selectedPercent === 100} aria-label="Reset size" title="Reset size" className={`${ICON_BUTTON} ${selectedPercent === 100 ? 'max-desk:hidden' : ''}`}>
                                 <RotateCcw className="w-4 h-4" />
                             </button>
                             <button onClick={() => removeImage(selectedImage.id)} aria-label="Remove image" title="Remove image" className={`${ICON_BUTTON} !text-rose-600 dark:!text-rose-400`}>
@@ -1520,6 +1889,62 @@ export default function PrintNest() {
                     );
                 })}
             </nav>
+
+            {/* --- DIALOGS --- */}
+            <Modal open={dialog === 'calibrate'} onClose={() => setDialog(null)} title="Match your screen" className="mt-3 sm:w-[36rem] land:w-[calc(100vw-1.5rem)]">
+                <CalibrateScreen
+                    // Phones pack far more CSS pixels into a mm than monitors do.
+                    initial={screenPxPerMM ? screenPxPerMM / pixelRatio : window.matchMedia('(pointer: coarse)').matches ? 6 : PX_PER_MM}
+                    onSave={saveCalibration}
+                    onCancel={() => setDialog(null)}
+                />
+            </Modal>
+
+            <Modal open={dialog === 'print'} onClose={() => setDialog(null)} title="Print at exact size" className="m-auto sm:w-[28rem]">
+                <div className="p-5 space-y-4">
+                    <div>
+                        <h2 className="text-lg font-bold">Print at exact size</h2>
+                        <p className={`mt-1 text-sm leading-relaxed ${MUTED}`}>
+                            In the print window that opens next, check these two settings. Otherwise the printer may resize your images.
+                        </p>
+                    </div>
+
+                    <dl className="rounded-xl border border-zinc-200 dark:border-zinc-700 divide-y divide-zinc-200 dark:divide-zinc-700 text-sm">
+                        <div className="px-4 py-3 flex items-baseline justify-between gap-4">
+                            <dt className={MUTED}>Paper size</dt>
+                            <dd className="font-semibold text-right">{currentPaper.label} <span className={`font-normal ${MUTED}`}>({currentPaper.sub})</span></dd>
+                        </div>
+                        <div className="px-4 py-3 flex items-baseline justify-between gap-4">
+                            <dt className={MUTED}>Scale</dt>
+                            <dd className="font-semibold text-right">
+                                100% or “Actual size”
+                                <span className="block font-normal text-rose-700 dark:text-rose-400">Not “Fit to page”</span>
+                            </dd>
+                        </div>
+                    </dl>
+
+                    {shrunk.length > 0 && (
+                        <p className="text-sm leading-relaxed rounded-xl px-4 py-3 bg-amber-50 dark:bg-amber-500/10 text-amber-900 dark:text-amber-200">
+                            <strong className="font-semibold">{plural(shrunk.length, 'image')} did not fit {currentPaper.label}</strong> and will print smaller:{' '}
+                            {shrunk[0].name} at {sizeMM(shrunk[0].width, shrunk[0].height)}{shrunk.length > 1 && ` and ${shrunk.length - 1} more`}.
+                        </p>
+                    )}
+
+                    <ToggleRow id="dialog-check-line" label="Print a 5 cm check line" hint={checkLineHint} checked={checkLine} onChange={setCheckLine} />
+
+                    <label className={`flex items-center gap-2.5 min-h-[2.75rem] text-sm cursor-pointer ${MUTED}`}>
+                        <input type="checkbox" checked={!remindBeforePrint} onChange={(e) => setRemindBeforePrint(!e.target.checked)} className="w-4 h-4 accent-indigo-600" />
+                        Don’t show this again
+                    </label>
+
+                    <div className="flex gap-2">
+                        <button type="button" onClick={() => setDialog(null)} className={SECONDARY}>Cancel</button>
+                        <button type="button" autoFocus onClick={printNow} className={`${PRIMARY} flex-1`}>
+                            <Printer className="w-4 h-4" aria-hidden="true" /> Print {plural(stats.pages, 'sheet')}
+                        </button>
+                    </div>
+                </div>
+            </Modal>
 
             {/* --- PRINT STYLES --- */}
             <style>{`
