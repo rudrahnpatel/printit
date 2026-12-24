@@ -208,8 +208,8 @@ const OBJECTS = {
     card: { label: 'Bank card or college ID', tag: 'Card', width: 85.6, height: 53.98, size: '85.6 × 54 mm' },
     // Every ₹10 coin design has this diameter.
     coin: { label: '₹10 coin', tag: '₹10 coin', width: 27, height: 27, size: '27 mm across' },
-    // Mahatma Gandhi (New) Series, the only ₹500 note in use.
-    note: { label: '₹500 note', tag: '₹500 note', width: 150, height: 66, size: '150 × 66 mm' },
+    // Mahatma Gandhi (New) Series, greenish yellow. Older ₹20 notes may differ.
+    note: { label: '₹20 note', tag: '₹20 note', width: 129, height: 63, size: '129 × 63 mm, new design' },
     // 15 cm of scale, plus the blank ends that real rulers have.
     ruler: { label: '15 cm ruler', tag: 'Ruler', width: 156, height: 28, size: 'marked in mm' },
     passport: { label: 'Passport photo', tag: 'Passport photo', width: 35, height: 45, size: '35 × 45 mm' },
@@ -628,10 +628,10 @@ const ObjectDrawing = React.memo(function ObjectDrawing({ kind, className, style
             )}
             {kind === 'note' && (
                 <>
-                    <rect width={w} height={h} fill="#B9BFB8" />
-                    <rect x={3} y={3} width={w - 6} height={h - 6} fill="none" stroke="#5E6A64" strokeWidth={0.8} />
-                    <circle cx={75} cy={33} r={20} fill="#A6AEA6" />
-                    <text x={75} y={41.5} fontSize={24} fill="#10201C" {...text}>₹500</text>
+                    <rect width={w} height={h} fill="#CBD07A" />
+                    <rect x={3} y={3} width={w - 6} height={h - 6} fill="none" stroke="#7C8230" strokeWidth={0.8} />
+                    <circle cx={64.5} cy={31.5} r={20} fill="#B4BA5C" />
+                    <text x={64.5} y={40} fontSize={24} fill="#10201C" {...text}>₹20</text>
                 </>
             )}
             {kind === 'ruler' && (
@@ -904,7 +904,7 @@ const SECONDARY = `h-11 px-4 rounded-cut border-[1.5px] border-line/50 text-[15p
 const MATCH_WITH: { kind: Exclude<ObjectKind, 'passport'>, label: string, how: string, noun: string }[] = [
     { kind: 'card', label: 'Card', how: 'Hold a bank card or PAN card sideways, flat on the drawing. A college ID works too if it is the size of a bank card.', noun: 'card' },
     { kind: 'coin', label: 'Coin', how: 'Put a ₹10 coin flat on the drawing.', noun: 'coin' },
-    { kind: 'note', label: 'Note', how: 'Hold a ₹500 note sideways, flat on the drawing.', noun: 'note' },
+    { kind: 'note', label: 'Note', how: 'Hold a new ₹20 note (the yellow-green one) sideways, flat on the drawing.', noun: 'note' },
     { kind: 'ruler', label: 'Ruler', how: 'Hold any ruler against the drawing, with the zeros lined up.', noun: 'ruler' },
 ];
 
