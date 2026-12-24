@@ -171,6 +171,20 @@
         outline-style: solid;
     }
 
+    /* A photo taken off the sheet and kept on the mat beside it. */
+    .aside-sticker {
+        overflow: hidden;
+        background: #fff;
+        box-shadow: 0 0 0 3px #fff, 5px 7px 0 2px rgb(0 0 0 / .3);
+    }
+
+    .aside-sticker:hover,
+    .aside-sticker:focus-visible,
+    .aside-sticker.is-selected {
+        outline: 3px dashed theme('colors.handle');
+        outline-offset: 3px;
+    }
+
     /* A real-life object laid on the sheet to compare with. */
     .sheet-object {
         outline: none;

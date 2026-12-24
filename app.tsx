@@ -1059,6 +1059,142 @@ function FillerTag() {
     return <span className="shrink-0 px-1.5 py-1 rounded-[2px] bg-chalk text-ink border border-ink/40 text-xs leading-none font-semibold">Filler</span>;
 }
 
+/** Where a photo is or was on a sheet, in mm from the corner of the paper. */
+interface Lying extends Rect {
+    page: number;
+    rotated: boolean;
+}
+
+const MOVE: KeyframeAnimationOptions = { duration: 480, easing: 'cubic-bezier(.3, 0, .2, 1)' };
+const canMove = () => !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** A filler lying on the mat. It slides there from the place it had on the sheet. */
+function AsideSticker({ image, from, to, mm, selected, onSelect }: {
+    image: BinImage, from: Lying, to: Rect, mm: number, selected: boolean,
+    onSelect: (e: React.MouseEvent) => void
+}) {
+    const ref = useRef<HTMLButtonElement>(null);
+    useLayoutEffect(() => {
+        if (!canMove()) return;
+        const x = (from.x + from.width / 2 - to.x - to.width / 2) * mm;
+        const y = (from.y + from.height / 2 - to.y - to.height / 2) * mm;
+        const animation = ref.current?.animate([
+            { transform: `translate(${x}px, ${y}px) scale(${from.width / to.width})` },
+            { transform: 'rotate(3deg)' },
+        ], MOVE);
+        return () => animation?.cancel();
+        // Only when it leaves the sheet, not when it shifts on the mat.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    const [width, height] = [to.width * mm, to.height * mm];
+    return (
+        <button
+            ref={ref}
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onSelect(e); }}
+            aria-label={`${image.name}, does not fit on the sheet`}
+            aria-pressed={selected}
+            title={`${image.name} does not fit any more`}
+            data-aside={image.id}
+            className={`aside-sticker absolute z-[34] rotate-3 ${selected ? 'is-selected' : ''}`}
+            style={{ left: to.x * mm, top: to.y * mm, width, height }}
+        >
+            <img
+                src={image.src}
+                alt=""
+                draggable={false}
+                className="absolute top-1/2 left-1/2 max-w-none object-cover"
+                style={{
+                    width: from.rotated ? height : width,
+                    height: from.rotated ? width : height,
+                    transform: `translate(-50%, -50%)${from.rotated ? ' rotate(90deg)' : ''}`,
+                }}
+            />
+            {width >= 100 && <span className="absolute top-1 left-1 flex"><FillerTag /></span>}
+        </button>
+    );
+}
+
+/** Fillers that no longer fit, on the mat beside the sheet they were on. */
+function SetAside({ images, lying, mm, paper, scrollRef, selectedIds, onSelect, onPlaced }: {
+    images: BinImage[], lying: (img: BinImage) => Lying, mm: number, paper: Size,
+    scrollRef: React.RefObject<HTMLDivElement>, selectedIds: string[],
+    onSelect: (id: string, e: React.MouseEvent) => void,
+    onPlaced: (id: string, at: Rect) => void
+}) {
+    const ref = useRef<HTMLDivElement>(null);
+    /** Free mat on both sides of the sheet, in px. */
+    const [room, setRoom] = useState<{ left: number, right: number } | null>(null);
+    // After every render: zoom, window size and the number of sheets all change it.
+    useLayoutEffect(() => {
+        const sheet = ref.current?.parentElement;
+        const view = scrollRef.current;
+        if (!sheet || !view) return;
+        const box = sheet.getBoundingClientRect();
+        const edge = view.getBoundingClientRect();
+        let left = edge.left;
+        let right = edge.left + view.clientWidth;
+        view.querySelectorAll('.page-block').forEach((other) => {
+            const next = other.getBoundingClientRect();
+            if (other === sheet || next.bottom <= box.top || next.top >= box.bottom) return;
+            if (next.left >= box.right) right = Math.min(right, next.left - RULER_PX);
+            else left = Math.max(left, next.right);
+        });
+        const now = { left: Math.round(box.left - RULER_PX - left), right: Math.round(right - box.right) };
+        setRoom((prev) => (prev && prev.left === now.left && prev.right === now.right ? prev : now));
+    });
+
+    const margin = 12;
+    const spots: { image: BinImage, from: Lying, to: Rect }[] = [];
+    if (room) {
+        const items = images.map((image) => ({ image, from: lying(image) })).sort((a, b) => a.from.y - b.from.y);
+        const widest = Math.max(...items.map(({ from }) => from.width)) * mm;
+        const onRight = room.right >= Math.min(widest + margin * 2, room.left);
+        const free = onRight ? room.right : room.left;
+        // As big as it was on the sheet, if there is room for that. On a narrow
+        // screen it stays big enough to recognise and hangs over the edge of the sheet.
+        const tall = items.reduce((sum, { from }) => sum + from.height * mm + margin, 0);
+        const shrink = Math.min(1, paper.height * mm / tall);
+        let below = 0;
+        for (const { image, from } of items) {
+            const fit = Math.min(shrink, Math.max(free - margin * 2, 60) / (from.width * mm));
+            const [width, height] = [from.width * fit, from.height * fit];
+            const outside = free >= width * mm + margin;
+            const beside = outside ? margin : free - width * mm - 4; // px from the edge of the sheet
+            const x = onRight ? paper.width + beside / mm : -width - (beside + RULER_PX) / mm;
+            const y = Math.max(below, from.y + (from.height - height) / 2);
+            below = y + height + margin / mm;
+            spots.push({ image, from, to: { x, y, width, height } });
+        }
+        // Do not run past the end of the sheet.
+        const over = below - margin / mm - paper.height;
+        if (over > 0) {
+            let end = paper.height;
+            for (const { to } of [...spots].reverse()) {
+                to.y = Math.max(0, Math.min(to.y, end - to.height));
+                end = to.y - margin / mm;
+            }
+        }
+    }
+    useEffect(() => spots.forEach(({ image, to }) => onPlaced(image.id, to)));
+
+    return (
+        <div ref={ref} className="no-print contents">
+            {spots.map(({ image, from, to }) => (
+                <AsideSticker
+                    key={image.id}
+                    image={image}
+                    from={from}
+                    to={to}
+                    mm={mm}
+                    selected={selectedIds.includes(image.id)}
+                    onSelect={(e) => onSelect(image.id, e)}
+                />
+            ))}
+        </div>
+    );
+}
+
 /** An empty space on a sheet: click it, or drop a file on it, to add a photo that fits. */
 function SpaceButton({ space, left, top, mm, onPick, onDropFiles }: {
     space: Space, left: number, top: number, /** Screen pixels per mm of paper. */ mm: number,
@@ -2008,6 +2144,32 @@ export default function PrintNest() {
     const shrunk = Array.from(placedById.values()).filter((img) => img.clamped);
     /** Fillers for which there is no empty space any more. */
     const leftOut = images.filter((img) => !placedById.has(img.id));
+    /** Where each filler was last seen on a sheet, and where it lies on the mat now. */
+    const lyingRef = useRef(new Map<string, Lying>());
+    const asideRef = useRef(new Map<string, Rect>());
+    const lying = (img: BinImage): Lying => {
+        const { page, x, y, width, height } = img.filler!;
+        const at = lyingRef.current.get(img.id) ?? { page, x: x + safeMargin, y: y + safeMargin, ...fitInSpace({ width: img.originalWidth, height: img.originalHeight }, { width, height }, false) };
+        return { ...at, page: clamp(at.page, 0, Math.max(0, packedPages.length - 1)) };
+    };
+    useLayoutEffect(() => {
+        placedById.forEach((img) => {
+            const from = asideRef.current.get(img.id);
+            if (!img.filler && !from) return;
+            const at = { x: img.x + safeMargin, y: img.y + safeMargin, width: img.renderWidth, height: img.renderHeight };
+            const samePage = lyingRef.current.get(img.id)?.page === img.pageIndex;
+            lyingRef.current.set(img.id, { ...at, page: img.pageIndex, rotated: img.rotated });
+            asideRef.current.delete(img.id);
+            // Back from the mat beside this sheet: slide in again.
+            if (!from || !samePage || !canMove()) return;
+            const x = from.x + from.width / 2 - at.x - at.width / 2;
+            const y = from.y + from.height / 2 - at.y - at.height / 2;
+            document.getElementById(`sheet-${img.id}`)?.animate([
+                { transform: `translate(${x}mm, ${y}mm) scale(${from.width / at.width}) rotate(3deg)` },
+                { transform: 'none' },
+            ], MOVE);
+        });
+    }, [placedById, safeMargin]);
     const leftOutText = `${plural(leftOut.length, 'filler')} no longer ${leftOut.length === 1 ? 'fits' : 'fit'}.`;
 
     /** Largest scale of an image that still fits on the paper. */
@@ -2682,6 +2844,18 @@ export default function PrintNest() {
                                                     <FillerTag />
                                                 </span>
                                             ))}
+                                            {leftOut.some((img) => lying(img).page === pageIdx) && (
+                                                <SetAside
+                                                    images={leftOut.filter((img) => lying(img).page === pageIdx)}
+                                                    lying={lying}
+                                                    mm={PX_PER_MM * previewScale}
+                                                    paper={currentPaper}
+                                                    scrollRef={scrollRef}
+                                                    selectedIds={selectedIds}
+                                                    onSelect={selectImage}
+                                                    onPlaced={(id, at) => asideRef.current.set(id, at)}
+                                                />
+                                            )}
                                             {objects.map(onPaper).filter((o) => o.page === pageIdx).map((object) => (
                                                 <SheetObject
                                                     key={object.kind}
@@ -2723,7 +2897,14 @@ export default function PrintNest() {
                     <div role="status" aria-live="polite" className="no-print pointer-events-none absolute top-3 inset-x-3 z-[60] flex flex-col items-center gap-2">
                         {leftOut.length > 0 && !dialog && (
                             <div className="pointer-events-auto max-w-full flex flex-wrap items-center justify-center gap-x-4 gap-y-2 px-4 py-2 on-paper bg-white text-fg text-[15px] font-semibold border-2 border-dashed border-handle shadow-[4px_5px_0_rgb(0_0_0/.25)]">
-                                <span>{leftOutText}</span>
+                                <span className="flex items-center gap-3">
+                                    <span aria-hidden="true" className="flex shrink-0 -space-x-3">
+                                        {leftOut.slice(0, 3).map((img) => (
+                                            <img key={img.id} src={img.src} alt="" draggable={false} className="w-9 h-9 object-cover bg-white border-2 border-white shadow-[0_0_0_1px_rgb(16_32_28/.35)]" />
+                                        ))}
+                                    </span>
+                                    {leftOutText}
+                                </span>
                                 <span className="flex gap-2">{leftOutButtons}</span>
                             </div>
                         )}
