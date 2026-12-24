@@ -717,6 +717,12 @@ function CompareMenu({ onSheet, onToggle, onClose }: {
     );
 }
 
+const MIN_ZOOM = 0.1;
+const MAX_ZOOM = 3;
+
+/** Has the browser itself zoomed the page in? Then a pinch must be able to undo that. */
+const pageIsZoomed = () => (window.visualViewport?.scale ?? 1) > 1.01;
+
 /** How close to the edge of the preview a drag starts to scroll it, in px. */
 const DRAG_SCROLL_PX = 40;
 
@@ -740,7 +746,23 @@ function SheetObject({ object, mm, pageWidth, pageHeight, active, scrollRef, onA
     // Kept here while dragging, so the sheets do not re-render on every move.
     const [dragged, setDragged] = useState<{ x: number, y: number } | null>(null);
     const drag = useRef<{ startX: number, startY: number, x: number, y: number, frame: number } | null>(null);
-    useEffect(() => () => { if (drag.current) cancelAnimationFrame(drag.current.frame); }, []);
+    useEffect(() => {
+        const stop = () => {
+            if (drag.current) cancelAnimationFrame(drag.current.frame);
+            drag.current = null;
+        };
+        // A second finger makes it a pinch: put the object back.
+        const onTouchStart = (e: TouchEvent) => {
+            if (e.touches.length < 2 || !drag.current) return;
+            stop();
+            setDragged(null);
+        };
+        window.addEventListener('touchstart', onTouchStart, { passive: true });
+        return () => {
+            stop();
+            window.removeEventListener('touchstart', onTouchStart);
+        };
+    }, []);
 
     const { x, y } = dragged ?? object;
 
@@ -1148,6 +1170,138 @@ export default function PrintNest() {
     const realScale = screenPxPerMM ? screenPxPerMM / pixelRatio / PX_PER_MM : 1;
     const previewScale = fitMode === 'real' ? realScale : fitMode ? fitScale[fitMode] : zoom;
 
+    // Pinching zooms the sheets, not the page, and keeps the spot under the
+    // fingers where it is. A trackpad pinch arrives as Ctrl + wheel, or as
+    // gesture events in Safari on a Mac.
+    const anchorRef = useRef<{ page: number, across: number, down: number, x: number, y: number } | null>(null);
+    const liveRef = useRef({ scale: 1, canZoom: false });
+    liveRef.current = { scale: previewScale, canZoom: images.length > 0 && !dialog };
+
+    // Before alignMat, which has to see the final scroll position.
+    useLayoutEffect(() => {
+        const el = scrollRef.current;
+        const anchor = anchorRef.current;
+        const sheet = anchor && el?.querySelectorAll('.page-block')[anchor.page]?.getBoundingClientRect();
+        if (!el || !anchor || !sheet) return;
+        el.scrollLeft += sheet.left + anchor.across * sheet.width - anchor.x;
+        el.scrollTop += sheet.top + anchor.down * sheet.height - anchor.y;
+    }, [previewScale]);
+
+    useEffect(() => {
+        const el = scrollRef.current;
+        if (!el) return;
+        type Anchor = NonNullable<typeof anchorRef.current>;
+        let pending: { scale: number, anchor: Anchor | null } | null = null;
+        let frame = 0;
+
+        /** The spot of the nearest sheet at x, y on the screen. */
+        const anchorAt = (x: number, y: number): Anchor | null => {
+            let nearest: Anchor | null = null;
+            let least = Infinity;
+            el.querySelectorAll('.page-block').forEach((block, page) => {
+                const box = block.getBoundingClientRect();
+                const away = Math.hypot(x - clamp(x, box.left, box.right), y - clamp(y, box.top, box.bottom));
+                if (away >= least) return;
+                least = away;
+                nearest = { page, across: (x - box.left) / box.width, down: (y - box.top) / box.height, x, y };
+            });
+            return nearest;
+        };
+        // From outside the preview: zoom around its middle.
+        const anchorFor = (x: number, y: number) => {
+            const box = el.getBoundingClientRect();
+            const inside = x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+            return inside ? anchorAt(x, y) : anchorAt((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+        };
+        // At most once a frame: a trackpad sends far more events than that.
+        const zoomTo = (scale: number, anchor: Anchor | null) => {
+            pending = { scale: clamp(scale, MIN_ZOOM, MAX_ZOOM), anchor };
+            frame ||= requestAnimationFrame(() => {
+                frame = 0;
+                const next = pending!;
+                pending = null;
+                if (!liveRef.current.canZoom || next.scale === liveRef.current.scale) return;
+                anchorRef.current = next.anchor;
+                setFitMode(null);
+                setZoom(next.scale);
+            });
+        };
+        const scaleNow = () => pending?.scale ?? liveRef.current.scale;
+
+        // One pinch is many wheel events. They share an anchor: a sheet that still
+        // fits is centred, so its spot slides away and has to be brought back.
+        let wheel: { x: number, y: number, time: number, anchor: Anchor | null } | null = null;
+        const onWheel = (e: WheelEvent) => {
+            if (!e.ctrlKey) wheel = null;
+            if (!e.ctrlKey || (pageIsZoomed() && e.deltaY > 0)) return;
+            e.preventDefault();
+            if (!liveRef.current.canZoom) return;
+            const delta = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? e.deltaY * 16 : e.deltaY;
+            // A notch of a mouse wheel is a far bigger step than a trackpad's.
+            const { clientX: x, clientY: y, timeStamp: time } = e;
+            const same = wheel && time - wheel.time < 300 && Math.hypot(x - wheel.x, y - wheel.y) < 4;
+            wheel = same ? { ...wheel!, time } : { x, y, time, anchor: anchorFor(x, y) };
+            zoomTo(scaleNow() * Math.exp(-clamp(delta, -20, 20) / 100), wheel.anchor);
+        };
+
+        let pinch: { distance: number, scale: number, anchor: Anchor | null } | null = null;
+        const fingers = ({ touches: [a, b] }: TouchEvent) => ({
+            distance: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)),
+            x: (a.clientX + b.clientX) / 2,
+            y: (a.clientY + b.clientY) / 2,
+        });
+        const onTouchStart = (e: TouchEvent) => {
+            pinch = null;
+            if (e.touches.length !== 2 || !liveRef.current.canZoom || pageIsZoomed()) return;
+            const { distance, x, y } = fingers(e);
+            pinch = { distance, scale: scaleNow(), anchor: anchorAt(x, y) };
+        };
+        const onTouchMove = (e: TouchEvent) => {
+            if (!pinch || e.touches.length !== 2) return;
+            if (e.cancelable) e.preventDefault();
+            const { distance, x, y } = fingers(e);
+            zoomTo(pinch.scale * distance / pinch.distance, pinch.anchor && { ...pinch.anchor, x, y });
+        };
+        const onTouchEnd = () => { pinch = null; };
+
+        type GestureEvent = MouseEvent & { scale: number };
+        let gestureFrom = 1;
+        const onGesture = (event: Event) => {
+            if (pageIsZoomed()) return;
+            event.preventDefault();
+            // On iPhones and iPads the touch events above do the work.
+            if (navigator.maxTouchPoints > 0 || !liveRef.current.canZoom) return;
+            const e = event as GestureEvent;
+            if (e.type === 'gesturestart') gestureFrom = scaleNow();
+            else zoomTo(gestureFrom * e.scale, anchorFor(e.clientX, e.clientY));
+        };
+
+        // CSS stops touch browsers from zooming the page, unless it already is zoomed.
+        const onPageZoom = () => document.documentElement.classList.toggle('page-zoomed', pageIsZoomed());
+        onPageZoom();
+
+        const active = { passive: false };
+        window.addEventListener('wheel', onWheel, active);
+        window.addEventListener('gesturestart', onGesture, active);
+        window.addEventListener('gesturechange', onGesture, active);
+        el.addEventListener('touchstart', onTouchStart, { passive: true });
+        el.addEventListener('touchmove', onTouchMove, active);
+        el.addEventListener('touchend', onTouchEnd);
+        el.addEventListener('touchcancel', onTouchEnd);
+        window.visualViewport?.addEventListener('resize', onPageZoom);
+        return () => {
+            cancelAnimationFrame(frame);
+            window.removeEventListener('wheel', onWheel);
+            window.removeEventListener('gesturestart', onGesture);
+            window.removeEventListener('gesturechange', onGesture);
+            el.removeEventListener('touchstart', onTouchStart);
+            el.removeEventListener('touchmove', onTouchMove);
+            el.removeEventListener('touchend', onTouchEnd);
+            el.removeEventListener('touchcancel', onTouchEnd);
+            window.visualViewport?.removeEventListener('resize', onPageZoom);
+        };
+    }, []);
+
     const showRealSize = () => {
         if (screenPxPerMM) setFitMode('real');
         else setDialog('calibrate');
@@ -1262,17 +1416,21 @@ export default function PrintNest() {
 
     const setManualZoom = (next: number) => {
         setFitMode(null);
-        setZoom(clamp(next, 0.1, 3));
+        setZoom(clamp(next, MIN_ZOOM, MAX_ZOOM));
     };
 
     // Bring the selected image into view, e.g. when picked from the list.
     useEffect(() => {
-        if (!selectedImageId) return;
+        // A pinch already decides what is in view.
+        if (!selectedImageId || anchorRef.current) return;
         const frame = requestAnimationFrame(() => {
             document.getElementById(`sheet-${selectedImageId}`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         });
         return () => cancelAnimationFrame(frame);
     }, [selectedImageId, fitMode]);
+
+    // The pinch step is on screen: forget it. Has to stay after its users above.
+    useEffect(() => { anchorRef.current = null; });
 
     // --- HANDLERS ---
 
@@ -1624,13 +1782,13 @@ export default function PrintNest() {
 
     const zoomControls = (
         <>
-            <button onClick={() => setManualZoom(previewScale - 0.1)} aria-label="Zoom out" disabled={previewScale <= 0.1} className={ICON_BUTTON}>
+            <button onClick={() => setManualZoom(previewScale - 0.1)} aria-label="Zoom out" disabled={previewScale <= MIN_ZOOM} className={ICON_BUTTON}>
                 <Minus className="w-4 h-4" />
             </button>
             <span className="font-display text-lg leading-none font-bold tabular-nums w-10 text-center select-none">
                 {Math.round(previewScale * 100)}%
             </span>
-            <button onClick={() => setManualZoom(previewScale + 0.1)} aria-label="Zoom in" disabled={previewScale >= 3} className={ICON_BUTTON}>
+            <button onClick={() => setManualZoom(previewScale + 0.1)} aria-label="Zoom in" disabled={previewScale >= MAX_ZOOM} className={ICON_BUTTON}>
                 <Plus className="w-4 h-4" />
             </button>
             {([

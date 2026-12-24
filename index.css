@@ -53,6 +53,12 @@
         overscroll-behavior-y: none;
     }
 
+    /* Pinching zooms the sheets (see app.tsx), not the whole app. If the browser
+       did zoom the page, leave it able to zoom back out. */
+    :where(html:not(.page-zoomed) *:not(input)) {
+        touch-action: pan-x pan-y;
+    }
+
     /* `dvh` keeps the layout correct while mobile browser chrome hides/shows.
        The `vh` line is the fallback for browsers without `dvh`. */
     .app-container {
