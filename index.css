@@ -152,6 +152,36 @@
         z-index: 30;
     }
 
+    /* A real-life object laid on the sheet to compare with. */
+    .sheet-object {
+        outline: none;
+        filter: drop-shadow(2px 3px 0 rgb(0 0 0 / .35));
+    }
+
+    .sheet-object.is-round {
+        border-radius: 50%;
+    }
+
+    /* A small coin still gets a full-size target for a finger. */
+    .sheet-object::before {
+        content: '';
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: max(100%, 2.75rem);
+        height: max(100%, 2.75rem);
+        transform: translate(-50%, -50%);
+    }
+
+    .sheet-object.is-active {
+        box-shadow: 0 0 0 2px theme('colors.ink'), 0 0 0 4px #fff;
+    }
+
+    /* See-through while it moves, to line it up with the photo under it. */
+    .sheet-object.is-dragged {
+        opacity: .75;
+    }
+
     @media not all and (min-width: 768px) and (min-height: 500px) {
         .panel-enter {
             animation: panel-enter 0.2s ease-out;

@@ -10,6 +10,7 @@ import {
     MoveHorizontal,
     Plus,
     RotateCcw,
+    RotateCw,
     Ruler,
     Trash2,
     X,
@@ -201,8 +202,34 @@ const SHEET_LABEL_PX = 28;
 /** Thickness of the cm rulers along the top and left of each sheet. */
 const RULER_PX = 20;
 
-/** Every bank card, PAN card and driving licence is this size (ISO/IEC 7810 ID-1). */
-const CARD_MM = { width: 85.6, height: 53.98, radius: 3.18 };
+/** Everyday things of a known size, in mm. */
+const OBJECTS = {
+    // ISO/IEC 7810 ID-1: bank cards, PAN cards, licences and most college IDs.
+    card: { label: 'Bank card or college ID', tag: 'Card', width: 85.6, height: 53.98, size: '85.6 × 54 mm' },
+    // Every ₹10 coin design has this diameter.
+    coin: { label: '₹10 coin', tag: '₹10 coin', width: 27, height: 27, size: '27 mm across' },
+    // Mahatma Gandhi (New) Series, the only ₹500 note in use.
+    note: { label: '₹500 note', tag: '₹500 note', width: 150, height: 66, size: '150 × 66 mm' },
+    // 15 cm of scale, plus the blank ends that real rulers have.
+    ruler: { label: '15 cm ruler', tag: 'Ruler', width: 156, height: 28, size: 'marked in mm' },
+    passport: { label: 'Passport photo', tag: 'Passport photo', width: 35, height: 45, size: '35 × 45 mm' },
+};
+type ObjectKind = keyof typeof OBJECTS;
+const RULER_END_MM = 3;
+
+/** An object lying on a sheet to compare with. x/y: its top left corner in mm. */
+interface PlacedObject {
+    kind: ObjectKind;
+    page: number;
+    x: number;
+    y: number;
+    turned: boolean;
+}
+
+const objectSize = ({ kind, turned }: Pick<PlacedObject, 'kind' | 'turned'>) => {
+    const { width, height } = OBJECTS[kind];
+    return turned ? { width: height, height: width } : { width, height };
+};
 
 /** The printed check line needs this much margin to sit in. */
 const CHECK_LINE_MM = 50;
@@ -226,7 +253,7 @@ const sizeInches = (w: number, h: number) => `${(w / 25.4).toFixed(1)} × ${(h /
 /** Everyday things to compare a print with. Longest side first, in mm. */
 const FAMILIAR: [string, number, number][] = [
     ['a passport photo', 45, 35],
-    ['a bank card', CARD_MM.width, CARD_MM.height],
+    ['a bank card', OBJECTS.card.width, OBJECTS.card.height],
     ['a postcard', 148, 105],
     ['a 4×6 photo', 152.4, 101.6],
     ['half an A4 sheet', 210, 148.5],
@@ -568,6 +595,265 @@ function CutMarks({ left, top, width, height, scale }: { left: number, top: numb
     );
 }
 
+/** Two things of different size, side by side. */
+function CompareMark({ className = '' }: { className?: string }) {
+    return (
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="square" className={className}>
+            <path d="M11 17H2V5h17v4" />
+            <circle cx="17.5" cy="16.5" r="4.5" />
+        </svg>
+    );
+}
+
+/** The object drawn in mm, so it is true to size at whatever size it is shown. */
+const ObjectDrawing = React.memo(function ObjectDrawing({ kind, className, style }: { kind: ObjectKind, className?: string, style?: React.CSSProperties }) {
+    const { width: w, height: h } = OBJECTS[kind];
+    const text = { textAnchor: 'middle' as const, className: 'font-display font-bold' };
+    return (
+        <svg aria-hidden="true" viewBox={`0 0 ${w} ${h}`} className={`block ${className ?? ''}`} style={style}>
+            {kind === 'card' && (
+                <>
+                    <rect width={w} height={h} rx={3.18} fill="#FF7A1A" />
+                    <rect x={9} y={17} width={11.5} height={9} rx={1.4} fill="#D3DAD7" />
+                    <path d="M9 35H58M9 42H37" stroke="#10201C" strokeOpacity={0.55} strokeWidth={2.6} />
+                </>
+            )}
+            {kind === 'coin' && (
+                <>
+                    <circle cx={13.5} cy={13.5} r={13.5} fill="#D9A441" />
+                    <circle cx={13.5} cy={13.5} r={12.6} fill="none" stroke="#8A6420" strokeWidth={0.4} />
+                    <circle cx={13.5} cy={13.5} r={8.6} fill="#D3DAD7" stroke="#8A6420" strokeWidth={0.4} />
+                    <text x={13.5} y={16.9} fontSize={9.5} fill="#10201C" {...text}>₹10</text>
+                </>
+            )}
+            {kind === 'note' && (
+                <>
+                    <rect width={w} height={h} fill="#B9BFB8" />
+                    <rect x={3} y={3} width={w - 6} height={h - 6} fill="none" stroke="#5E6A64" strokeWidth={0.8} />
+                    <circle cx={75} cy={33} r={20} fill="#A6AEA6" />
+                    <text x={75} y={41.5} fontSize={24} fill="#10201C" {...text}>₹500</text>
+                </>
+            )}
+            {kind === 'ruler' && (
+                <>
+                    <rect width={w} height={h} rx={1.5} fill="#F3D98B" fillOpacity={0.9} />
+                    <path
+                        d={Array.from({ length: 151 }, (_, mm) => `M${RULER_END_MM + mm} 0v${mm % 10 === 0 ? 7 : mm % 5 === 0 ? 5 : 3}`).join('')}
+                        stroke="#10201C"
+                        strokeWidth={0.25}
+                    />
+                    {Array.from({ length: 16 }, (_, cm) => (
+                        <text key={cm} x={RULER_END_MM + cm * 10} y={13} fontSize={6} fill="#10201C" {...text}>{cm}</text>
+                    ))}
+                    <text x={RULER_END_MM + 2} y={23} fontSize={5} fill="#10201C" className="font-display font-semibold">cm</text>
+                </>
+            )}
+            {kind === 'passport' && (
+                <>
+                    <rect width={w} height={h} fill="#fff" />
+                    <rect x={0.5} y={0.5} width={w - 1} height={h - 1} fill="#CFE0EA" stroke="#5E6A64" strokeWidth={0.4} />
+                    <path d="M4 44.5C4 34 11 31 17.5 31S31 34 31 44.5Z" fill="#4C6A7C" />
+                    <ellipse cx={17.5} cy={19.5} rx={7.5} ry={9.5} fill="#4C6A7C" />
+                </>
+            )}
+        </svg>
+    );
+});
+
+/** List of things that can be laid on the sheet. */
+function CompareMenu({ onSheet, onToggle, onClose }: {
+    onSheet: PlacedObject[], onToggle: (kind: ObjectKind) => void, onClose: () => void
+}) {
+    const ref = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        ref.current?.querySelector<HTMLButtonElement>('[aria-pressed]')?.focus({ preventScroll: true });
+        const onPointerDown = (e: PointerEvent) => {
+            const target = e.target as Element;
+            // The Compare button closes the menu by itself.
+            if (!ref.current?.contains(target) && !target.closest('[data-compare-button]')) onClose();
+        };
+        window.addEventListener('pointerdown', onPointerDown);
+        return () => window.removeEventListener('pointerdown', onPointerDown);
+    }, [onClose]);
+    return (
+        <div
+            ref={ref}
+            id="compare-menu"
+            role="group"
+            aria-label="Compare with a real object"
+            className="no-print absolute z-50 right-3 bottom-[4.5rem] desk:bottom-auto desk:top-2 desk:right-5 w-[min(19rem,calc(100%-1.5rem))] max-h-[calc(100%-5.25rem)] desk:max-h-[calc(100%-1rem)] overflow-y-auto rounded-cut bg-panel text-fg shadow-[4px_5px_0_rgb(0_0_0/.3)] border border-line/30"
+        >
+            <div className="px-4 pt-4 pb-2">
+                <p className="font-display text-2xl leading-none font-bold">Compare size</p>
+                <p className={`mt-1.5 text-[15px] leading-snug ${MUTED}`}>Put one on the sheet, then drag it next to a photo. It never prints.</p>
+            </div>
+            <ul className="pb-2">
+                {(Object.keys(OBJECTS) as ObjectKind[]).map((kind) => {
+                    const { label, size, width, height } = OBJECTS[kind];
+                    const on = onSheet.some((o) => o.kind === kind);
+                    const fit = Math.min(48 / width, 32 / height);
+                    return (
+                        <li key={kind}>
+                            <button
+                                type="button"
+                                aria-pressed={on}
+                                onClick={() => onToggle(kind)}
+                                className={`w-full min-h-[3.25rem] px-4 py-1.5 flex items-center gap-3 text-left hover:bg-line/10 transition-colors ${FOCUS} focus-visible:ring-inset`}
+                            >
+                                <span className="w-12 shrink-0 flex justify-center">
+                                    <ObjectDrawing kind={kind} style={{ width: width * fit, height: height * fit }} />
+                                </span>
+                                <span className="flex-1 min-w-0">
+                                    <span className="block text-[15px] leading-tight font-semibold">{label}</span>
+                                    <span className={`block text-sm ${MUTED}`}>{size}</span>
+                                </span>
+                                <span className={`text-[15px] font-bold ${on ? '' : 'text-accent'}`}>{on ? 'Remove' : 'Add'}</span>
+                            </button>
+                        </li>
+                    );
+                })}
+            </ul>
+        </div>
+    );
+}
+
+/** How close to the edge of the preview a drag starts to scroll it, in px. */
+const DRAG_SCROLL_PX = 40;
+
+/** A real-life object lying on a sheet. Drag it, or move it with the arrow keys. */
+function SheetObject({ object, mm, pageWidth, pageHeight, active, scrollRef, onActivate, onMove, onTurn, onRemove }: {
+    object: PlacedObject,
+    /** Screen pixels per mm of paper. */
+    mm: number,
+    pageWidth: number,
+    pageHeight: number,
+    active: boolean,
+    scrollRef: React.RefObject<HTMLDivElement>,
+    onActivate: () => void,
+    /** New top left corner. It may lie over another sheet: the parent sorts that out. */
+    onMove: (x: number, y: number) => void,
+    onTurn: () => void,
+    onRemove: () => void,
+}) {
+    const { label, tag, size } = OBJECTS[object.kind];
+    const { width, height } = objectSize(object);
+    // Kept here while dragging, so the sheets do not re-render on every move.
+    const [dragged, setDragged] = useState<{ x: number, y: number } | null>(null);
+    const drag = useRef<{ startX: number, startY: number, x: number, y: number, frame: number } | null>(null);
+    useEffect(() => () => { if (drag.current) cancelAnimationFrame(drag.current.frame); }, []);
+
+    const { x, y } = dragged ?? object;
+
+    const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+        if (e.button !== 0 || drag.current) return;
+        e.preventDefault();
+        e.currentTarget.focus({ preventScroll: true });
+        e.currentTarget.setPointerCapture(e.pointerId);
+        onActivate();
+        const scroller = scrollRef.current;
+        // Measured in the scrolled content, so scrolling mid-drag keeps the object under the finger.
+        const startX = e.clientX + (scroller?.scrollLeft ?? 0);
+        const startY = e.clientY + (scroller?.scrollTop ?? 0);
+        const state = { startX, startY, x: e.clientX, y: e.clientY, frame: 0 };
+        drag.current = state;
+        const step = () => {
+            if (scroller) {
+                const box = scroller.getBoundingClientRect();
+                const pull = (at: number, from: number, to: number) => (
+                    at < from + DRAG_SCROLL_PX ? Math.max(-12, (at - from - DRAG_SCROLL_PX) / 4)
+                        : at > to - DRAG_SCROLL_PX ? Math.min(12, (at - to + DRAG_SCROLL_PX) / 4) : 0
+                );
+                const moved = Math.hypot(state.x + scroller.scrollLeft - startX, state.y + scroller.scrollTop - startY) > 3;
+                if (moved) {
+                    scroller.scrollLeft += pull(state.x, box.left, box.right);
+                    scroller.scrollTop += pull(state.y, box.top, box.bottom);
+                }
+            }
+            setDragged(position());
+            state.frame = requestAnimationFrame(step);
+        };
+        state.frame = requestAnimationFrame(step);
+    };
+    const position = () => {
+        const { startX, startY, x: atX, y: atY } = drag.current!;
+        return {
+            x: object.x + (atX + (scrollRef.current?.scrollLeft ?? 0) - startX) / mm,
+            y: object.y + (atY + (scrollRef.current?.scrollTop ?? 0) - startY) / mm,
+        };
+    };
+    const onPointerMove = (e: React.PointerEvent) => {
+        if (!drag.current) return;
+        drag.current.x = e.clientX;
+        drag.current.y = e.clientY;
+    };
+    const endDrag = (e: React.PointerEvent, keep: boolean) => {
+        if (!drag.current) return;
+        if (keep) onPointerMove(e);
+        cancelAnimationFrame(drag.current.frame);
+        const to = position();
+        drag.current = null;
+        setDragged(null);
+        if (keep) onMove(to.x, to.y);
+    };
+
+    const onKeyDown = (e: React.KeyboardEvent) => {
+        const step = e.shiftKey ? 10 : 1;
+        const by: Record<string, [number, number]> = {
+            ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step],
+        };
+        if (by[e.key]) onMove(object.x + by[e.key][0], object.y + by[e.key][1]);
+        else if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey) onTurn();
+        else if (e.key === 'Delete' || e.key === 'Backspace') onRemove();
+        else return;
+        e.preventDefault();
+        e.stopPropagation(); // Delete would also remove the selected photo
+    };
+
+    const turn = object.turned ? { width: height * mm, height: width * mm, transform: `translate(${width * mm}px) rotate(90deg)`, transformOrigin: 'top left' } : { width: '100%', height: '100%' };
+    // The controls go under the object, or over it near the end of the sheet.
+    const barWidth = object.kind === 'coin' ? 40 : 80;
+    const below = (y + height) * mm + 52 < pageHeight * mm + 24;
+    return (
+        <div onClick={(e) => e.stopPropagation()} className="no-print">
+            <div
+                role="button"
+                tabIndex={0}
+                aria-label={`${label}, ${size}. Drag to move. Arrow keys move it, R turns it, Delete removes it.`}
+                data-object={object.kind}
+                onPointerDown={onPointerDown}
+                onPointerMove={onPointerMove}
+                onPointerUp={(e) => endDrag(e, true)}
+                onPointerCancel={(e) => endDrag(e, false)}
+                onFocus={onActivate}
+                onKeyDown={onKeyDown}
+                className={`sheet-object absolute touch-none select-none ${dragged ? 'cursor-grabbing z-[42] is-dragged' : `cursor-grab ${active ? 'z-[41]' : 'z-40'}`} ${object.kind === 'coin' ? 'is-round' : ''} ${active ? 'is-active' : ''}`}
+                style={{ left: x * mm, top: y * mm, width: width * mm, height: height * mm }}
+            >
+                <ObjectDrawing kind={object.kind} style={turn} />
+            </div>
+            {active && !dragged && (
+                <div
+                    className="on-paper absolute z-[43] h-10 flex items-center justify-center bg-white text-fg shadow-[3px_4px_0_rgb(0_0_0/.25)]"
+                    style={{
+                        width: barWidth,
+                        left: clamp((x + width / 2) * mm - barWidth / 2, 0, Math.max(0, pageWidth * mm - barWidth)),
+                        top: below ? (y + height) * mm + 10 : y * mm - 50,
+                    }}
+                >
+                    {object.kind !== 'coin' && (
+                        <button type="button" onClick={onTurn} aria-label={`Turn ${tag}`} title="Turn" className={ICON_BUTTON}>
+                            <RotateCw className="w-4 h-4" />
+                        </button>
+                    )}
+                    <button type="button" onClick={onRemove} aria-label={`Remove ${tag}`} title="Remove" className={ICON_BUTTON}>
+                        <X className="w-5 h-5" />
+                    </button>
+                </div>
+            )}
+        </div>
+    );
+}
+
 /** Printed in the bottom margin, so the real print size can be measured. */
 function CheckLine({ left, top }: { left: number, top: number }) {
     const ticks = Array.from({ length: CHECK_LINE_MM / 10 + 1 }, (_, cm) => {
@@ -614,14 +900,23 @@ function Modal({ open, onClose, title, className = '', children }: {
 const PRIMARY = `h-11 px-5 rounded-cut bg-handle hover:bg-[#FF9040] text-ink font-display text-[1.375rem] leading-none font-bold flex items-center justify-center gap-2 transition-colors disabled:bg-line/15 disabled:text-mute disabled:cursor-not-allowed focus-visible:ring-offset-2 focus-visible:ring-offset-panel ${FOCUS}`;
 const SECONDARY = `h-11 px-4 rounded-cut border-[1.5px] border-line/50 text-[15px] font-semibold text-fg hover:bg-line/10 flex items-center justify-center gap-2 transition-colors ${FOCUS}`;
 
+/** What to hold against the screen, and how. */
+const MATCH_WITH: { kind: Exclude<ObjectKind, 'passport'>, label: string, how: string, noun: string }[] = [
+    { kind: 'card', label: 'Card', how: 'Hold a bank card or PAN card sideways, flat on the drawing. A college ID works too if it is the size of a bank card.', noun: 'card' },
+    { kind: 'coin', label: 'Coin', how: 'Put a ₹10 coin flat on the drawing.', noun: 'coin' },
+    { kind: 'note', label: 'Note', how: 'Hold a ₹500 note sideways, flat on the drawing.', noun: 'note' },
+    { kind: 'ruler', label: 'Ruler', how: 'Hold any ruler against the drawing, with the zeros lined up.', noun: 'ruler' },
+];
+
 /**
- * Browsers cannot know how big a screen physically is, so the user matches an
- * outline to a real card. The controls sit above the outline: they stay put
- * while it grows, and stay reachable while a card is held over it.
+ * Browsers cannot know how big a screen physically is, so the user matches a
+ * drawing to a real object. The controls sit above the outline: they stay put
+ * while it grows, and stay reachable while the object is held over it.
  */
 function CalibrateScreen({ initial, onSave, onCancel }: { initial: number, onSave: (pxPerMM: number) => void, onCancel: () => void }) {
     const [pxPerMM, setPxPerMM] = useState(initial);
     const [areaWidth, setAreaWidth] = useState(Infinity);
+    const [kind, setKind] = useState<ObjectKind>('card');
     const areaRef = useRef<HTMLDivElement>(null);
     useEffect(() => {
         const update = () => setAreaWidth(areaRef.current?.clientWidth ?? Infinity);
@@ -629,16 +924,24 @@ function CalibrateScreen({ initial, onSave, onCancel }: { initial: number, onSav
         window.addEventListener('resize', update);
         return () => window.removeEventListener('resize', update);
     }, []);
-    const cut = CARD_MM.width * pxPerMM > areaWidth;
+    const { how, noun } = MATCH_WITH.find((m) => m.kind === kind)!;
+    const { width, height } = OBJECTS[kind];
+    const cut = width * pxPerMM > areaWidth;
     const set = (v: number) => setPxPerMM(clamp(v, 2.5, 8));
     return (
         <div className="flex flex-col land:flex-row">
             <div className="contents land:block land:w-72 land:shrink-0">
-                <div className="px-5 pt-5 space-y-2">
+                <div className="px-5 pt-5 space-y-3">
                     <h2 className="font-display text-3xl leading-none font-bold">Match your screen</h2>
+                    <Segmented
+                        label="Match with"
+                        value={kind}
+                        onChange={setKind}
+                        options={MATCH_WITH.map(({ kind: value, label }) => ({ value: value as ObjectKind, label }))}
+                    />
                     <p className={`text-base leading-snug ${MUTED}`}>
-                        Hold a bank card, PAN card or driving licence sideways, flat on the drawing. Move the slider until
-                        {cut ? ' the drawing is exactly as tall as your card.' : ' the drawing is exactly as big as your card.'}
+                        {how} Move the slider until{' '}
+                        {kind === 'ruler' ? 'every mark lines up.' : `the drawing is exactly as ${cut ? 'tall' : 'big'} as your ${noun}.`}
                     </p>
                 </div>
                 {/* Sticky, so on short phones the whole card and the slider fit together. */}
@@ -658,16 +961,10 @@ function CalibrateScreen({ initial, onSave, onCancel }: { initial: number, onSav
                     </div>
                 </div>
             </div>
-            <div ref={areaRef} className="flex-1 min-w-0 overflow-hidden flex justify-center items-center py-4 bg-mat">
-                <div
-                    data-testid="card"
-                    aria-hidden="true"
-                    className="relative shrink-0 bg-handle"
-                    style={{ width: CARD_MM.width * pxPerMM, height: CARD_MM.height * pxPerMM, borderRadius: CARD_MM.radius * pxPerMM }}
-                >
-                    <span className="absolute rounded bg-steel" style={{ left: '22%', top: '34%', width: '13%', height: '17%' }} />
-                    <span className="absolute bg-ink/50" style={{ left: '22%', top: '66%', width: '56%', height: '5%' }} />
-                    <span className="absolute bg-ink/50" style={{ left: '22%', top: '78%', width: '32%', height: '4%' }} />
+            {/* A ruler too long for the screen keeps its zero in sight. */}
+            <div ref={areaRef} className={`flex-1 min-w-0 overflow-hidden flex items-center py-4 bg-mat ${cut && kind === 'ruler' ? 'justify-start' : 'justify-center'}`}>
+                <div data-testid="card" className="relative shrink-0" style={{ width: width * pxPerMM, height: height * pxPerMM }}>
+                    <ObjectDrawing kind={kind} className="w-full h-full" />
                 </div>
             </div>
         </div>
@@ -719,6 +1016,12 @@ export default function PrintNest() {
     const [dialog, setDialog] = useState<'calibrate' | 'print' | null>(null);
     const [remindBeforePrint, setRemindBeforePrint] = useState(() => readStored(REMIND_KEY) !== 'off');
     const [checkLine, setCheckLine] = useState(() => readStored(CHECK_LINE_KEY) === 'on');
+
+    // Real-life objects lying on the sheets to compare with (never printed)
+    const [objects, setObjects] = useState<PlacedObject[]>([]);
+    const [activeObject, setActiveObject] = useState<ObjectKind | null>(null);
+    const [compareOpen, setCompareOpen] = useState(false);
+    const closeCompare = useCallback(() => setCompareOpen(false), []);
 
     // Preview zoom
     const [fitMode, setFitMode] = useState<FitMode>('page');
@@ -876,6 +1179,86 @@ export default function PrintNest() {
     }, []);
     // After every render: anything from a resize to a new photo can move it.
     useLayoutEffect(alignMat);
+
+    /** Keep the middle of the object on the paper, so it can always be grabbed. */
+    const onPaper = (object: PlacedObject): PlacedObject => {
+        const { width, height } = objectSize(object);
+        return {
+            ...object,
+            page: clamp(object.page, 0, Math.max(0, packedPages.length - 1)),
+            x: clamp(object.x, -width / 2, currentPaper.width - width / 2),
+            y: clamp(object.y, -height / 2, currentPaper.height - height / 2),
+        };
+    };
+
+    const updateObject = (kind: ObjectKind, change: (o: PlacedObject) => PlacedObject) => {
+        setObjects((prev) => prev.map((o) => (o.kind === kind ? onPaper(change(onPaper(o))) : o)));
+    };
+
+    const removeObject = (kind: ObjectKind) => {
+        setObjects((prev) => prev.filter((o) => o.kind !== kind));
+        setActiveObject(null);
+    };
+
+    /** Let go over another sheet: from now on the object lies on that one. */
+    const moveObject = (kind: ObjectKind, x: number, y: number) => updateObject(kind, (o) => {
+        const sheets = Array.from(scrollRef.current?.querySelectorAll('.page-block') ?? [], (el) => el.getBoundingClientRect());
+        const from = sheets[o.page];
+        if (!from) return { ...o, x, y };
+        const mm = PX_PER_MM * previewScale;
+        const { width, height } = objectSize(o);
+        const [midX, midY] = [from.left + (x + width / 2) * mm, from.top + (y + height / 2) * mm];
+        const over = sheets.findIndex((s) => midX >= s.left && midX <= s.right && midY >= s.top && midY <= s.bottom);
+        if (over < 0) return { ...o, x, y };
+        return { ...o, page: over, x: x + (from.left - sheets[over].left) / mm, y: y + (from.top - sheets[over].top) / mm };
+    });
+
+    const turnObject = (kind: ObjectKind) => updateObject(kind, (o) => {
+        const { width, height } = objectSize(o);
+        return { ...o, turned: !o.turned, x: o.x + (width - height) / 2, y: o.y + (height - width) / 2 };
+    });
+
+    const toggleObject = (kind: ObjectKind) => {
+        setCompareOpen(false);
+        if (objects.some((o) => o.kind === kind)) {
+            removeObject(kind);
+            return;
+        }
+        const { width, height } = OBJECTS[kind];
+        const placed = selectedImageId ? placedById.get(selectedImageId) : undefined;
+        let spot = { page: 0, x: (currentPaper.width - width) / 2, y: (currentPaper.height - height) / 2 };
+        if (placed) {
+            // Side by side with the selected photo, tops level. No room: on top of it.
+            const margins = clamp(margin, 0, maxMargin);
+            const left = placed.x + margins;
+            const right = left + placed.renderWidth + 2;
+            const x = right + width <= currentPaper.width ? right : left - 2 - width >= 0 ? left - 2 - width : left;
+            spot = { page: placed.pageIndex, x, y: placed.y + margins };
+        } else if (scrollRef.current) {
+            // Otherwise the middle of whatever part of a sheet is in view.
+            const view = scrollRef.current.getBoundingClientRect();
+            const mm = PX_PER_MM * previewScale;
+            let most = 0;
+            scrollRef.current.querySelectorAll('.page-block').forEach((el, page) => {
+                const sheet = el.getBoundingClientRect();
+                const [left, right] = [Math.max(sheet.left, view.left), Math.min(sheet.right, view.right)];
+                const [top, bottom] = [Math.max(sheet.top, view.top), Math.min(sheet.bottom, view.bottom)];
+                const seen = Math.max(0, right - left) * Math.max(0, bottom - top);
+                if (seen <= most) return;
+                most = seen;
+                spot = {
+                    page,
+                    x: ((left + right) / 2 - sheet.left) / mm - width / 2,
+                    y: ((top + bottom) / 2 - sheet.top) / mm - height / 2,
+                };
+            });
+        }
+        // Not exactly on top of an object that is already there.
+        const taken = () => objects.some((o) => o.page === spot.page && Math.hypot(o.x - spot.x, o.y - spot.y) < 5);
+        while (taken()) spot = { ...spot, x: spot.x + 6, y: spot.y + 6 };
+        setObjects((prev) => [...prev, onPaper({ kind, turned: false, ...spot })]);
+        setActiveObject(kind);
+    };
 
     const setManualZoom = (next: number) => {
         setFitMode(null);
@@ -1166,7 +1549,9 @@ export default function PrintNest() {
 
             if (dialog) return; // the dialog handles its own keys
             if (e.key === 'Escape') {
-                if (selectedImageId) setSelectedImageId(null);
+                if (compareOpen) setCompareOpen(false);
+                else if (activeObject) setActiveObject(null);
+                else if (selectedImageId) setSelectedImageId(null);
                 else setShowMobilePanel(false);
                 return;
             }
@@ -1182,7 +1567,7 @@ export default function PrintNest() {
         };
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-    }, [selectedImageId, showMobilePanel, removeImage, handlePrint, images.length, dialog]);
+    }, [selectedImageId, showMobilePanel, removeImage, handlePrint, images.length, dialog, compareOpen, activeObject]);
 
     // --- RENDER ---
 
@@ -1259,13 +1644,28 @@ export default function PrintNest() {
                     aria-pressed={fitMode === mode}
                     aria-label={label}
                     title={label}
-                    className={`${ICON_BUTTON} lg:w-auto lg:px-3 border-b-[3px] rounded-b-none ${fitMode === mode ? 'border-handle' : 'border-transparent'}`}
+                    className={`${ICON_BUTTON} lg:w-auto lg:px-2 xl:px-3 border-b-[3px] rounded-b-none ${fitMode === mode ? 'border-handle' : 'border-transparent'}`}
                 >
                     <Icon className="w-4 h-4 lg:hidden" aria-hidden="true" />
                     <span className="hidden lg:inline text-[15px] font-semibold">{label}</span>
                 </button>
             ))}
         </>
+    );
+
+    const compareButton = (
+        <button
+            data-compare-button
+            onClick={() => setCompareOpen((open) => !open)}
+            aria-expanded={compareOpen}
+            aria-controls="compare-menu"
+            aria-label="Compare size"
+            title="Compare size with a real object"
+            className={`${ICON_BUTTON} lg:w-auto lg:px-2 xl:px-3 border-b-[3px] rounded-b-none ${compareOpen || objects.length > 0 ? 'border-handle' : 'border-transparent'}`}
+        >
+            <CompareMark className="w-5 h-5 lg:hidden" />
+            <span className="hidden lg:inline text-[15px] font-semibold">Compare</span>
+        </button>
     );
 
     return (
@@ -1549,13 +1949,14 @@ export default function PrintNest() {
                 {/* Desktop toolbar (phones get a floating zoom pill) */}
                 <div className="hidden desk:flex no-print shrink-0 h-14 items-center justify-between gap-3 px-5 bg-mat border-b border-line/30">
                     <p className="min-w-0 truncate font-display text-[1.375rem] leading-tight font-bold">
-                        {currentPaper.label}<span className="hidden lg:inline">, {currentPaper.sub}</span>
+                        {currentPaper.label}<span className="hidden xl:inline">, {currentPaper.sub}</span>
                     </p>
                     <div className="flex items-center gap-1 shrink-0">
                         {hasImages && (
                             <>
                                 {zoomControls}
-                                <button onClick={openFilePicker} aria-label="Add photos" title="Add photos" className={`${ICON_BUTTON} lg:w-auto lg:px-3 border-y-[3px] border-transparent`}>
+                                {compareButton}
+                                <button onClick={openFilePicker} aria-label="Add photos" title="Add photos" className={`${ICON_BUTTON} lg:w-auto lg:px-2 xl:px-3 border-y-[3px] border-transparent`}>
                                     {isProcessing
                                         ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                                         : <><ImagePlusMark className="w-5 h-5 lg:hidden" /><span className="hidden lg:inline text-[15px] font-semibold">Add photos</span></>}
@@ -1589,7 +1990,7 @@ export default function PrintNest() {
                     <div
                         ref={scrollRef}
                         onScroll={alignMat}
-                        onClick={() => setSelectedImageId(null)}
+                        onClick={() => { setSelectedImageId(null); setActiveObject(null); }}
                         className={`print-scroll preview-scroll h-full overflow-auto flex mat-grid px-4 desk:px-8 pt-3 desk:pt-6 desk:pb-8 ${mobilePanelOpen || selectedImage ? 'pb-3' : 'pb-16 land:pb-3'}`}
                     >
                         {!hasImages ? (
@@ -1754,6 +2155,21 @@ export default function PrintNest() {
                                                     )}
                                                 </div>
                                             </div>
+                                            {objects.map(onPaper).filter((o) => o.page === pageIdx).map((object) => (
+                                                <SheetObject
+                                                    key={object.kind}
+                                                    object={object}
+                                                    mm={PX_PER_MM * previewScale}
+                                                    pageWidth={currentPaper.width}
+                                                    pageHeight={currentPaper.height}
+                                                    active={activeObject === object.kind}
+                                                    scrollRef={scrollRef}
+                                                    onActivate={() => setActiveObject(object.kind)}
+                                                    onMove={(x, y) => moveObject(object.kind, x, y)}
+                                                    onTurn={() => turnObject(object.kind)}
+                                                    onRemove={() => removeObject(object.kind)}
+                                                />
+                                            ))}
                                         </div>
                                     </div>
                                     );
@@ -1765,10 +2181,15 @@ export default function PrintNest() {
                     </div>
 
                     {/* Phone zoom pill */}
-                    {hasImages && !mobilePanelOpen && !selectedImage && (
-                        <div className="desk:hidden no-print absolute bottom-3 right-3 flex items-center p-1 rounded-cut bg-panel shadow-[3px_4px_0_rgb(0_0_0/.25)]">
-                            {zoomControls}
+                    {hasImages && !mobilePanelOpen && (
+                        <div className="desk:hidden no-print absolute z-[45] bottom-3 right-3 flex items-center p-1 rounded-cut bg-panel shadow-[3px_4px_0_rgb(0_0_0/.25)]">
+                            {!selectedImage && zoomControls}
+                            {compareButton}
                         </div>
+                    )}
+
+                    {compareOpen && hasImages && !mobilePanelOpen && (
+                        <CompareMenu onSheet={objects} onToggle={toggleObject} onClose={closeCompare} />
                     )}
 
                     {/* Toast. The live region stays mounted so changes are announced. */}
