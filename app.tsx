@@ -48,6 +48,21 @@ interface PackedImage extends BinImage {
     clamped: boolean; // True when the image had to be shrunk to fit the page
 }
 
+/** How well a w × h photo suits a free space. Lower is better; the second number breaks ties. */
+type FitScore = (free: Rect, w: number, h: number) => [number, number];
+const FIT_SCORES: FitScore[] = [
+    // Snug on one side
+    (free, w, h) => [Math.min(free.width - w, free.height - h), 0],
+    // Snug on both sides
+    (free, w, h) => [Math.max(free.width - w, free.height - h), Math.min(free.width - w, free.height - h)],
+    // Smallest space that will do
+    (free, w, h) => [free.width * free.height - w * h, Math.min(free.width - w, free.height - h)],
+    // As high up, then as far left as possible
+    (free, _w, h) => [free.y + h, free.x],
+    // As far left, then as high up as possible
+    (free, w) => [free.x + w, free.y],
+];
+
 class Packer {
     width: number;
     height: number;
@@ -59,31 +74,22 @@ class Packer {
         this.freeRects = [{ x: 0, y: 0, width: width, height: height }];
     }
 
-    pack(width: number, height: number, allowRotation: boolean): { x: number, y: number, rotated: boolean } | null {
-        let bestScore = Number.MAX_VALUE;
+    pack(width: number, height: number, allowRotation: boolean, score: FitScore = FIT_SCORES[0]): { x: number, y: number, rotated: boolean } | null {
+        let best: [number, number] = [Infinity, Infinity];
         let bestRectIndex = -1;
         let bestRotated = false;
 
         for (let i = 0; i < this.freeRects.length; i++) {
             const free = this.freeRects[i];
-
-            // Check normal orientation
-            if (free.width >= width && free.height >= height) {
-                const score = Math.min(free.width - width, free.height - height);
-                if (score < bestScore) {
-                    bestScore = score;
+            for (const rotated of allowRotation ? [false, true] : [false]) {
+                const w = rotated ? height : width;
+                const h = rotated ? width : height;
+                if (free.width < w || free.height < h) continue;
+                const now = score(free, w, h);
+                if (now[0] < best[0] || (now[0] === best[0] && now[1] < best[1])) {
+                    best = now;
                     bestRectIndex = i;
-                    bestRotated = false;
-                }
-            }
-
-            // Check rotated
-            if (allowRotation && free.width >= height && free.height >= width) {
-                const score = Math.min(free.width - height, free.height - width);
-                if (score < bestScore) {
-                    bestScore = score;
-                    bestRectIndex = i;
-                    bestRotated = true;
+                    bestRotated = rotated;
                 }
             }
         }
@@ -155,6 +161,56 @@ class Packer {
         return r1.x >= r2.x && r1.y >= r2.y && r1.x + r1.width <= r2.x + r2.width && r1.y + r1.height <= r2.y + r2.height;
     }
 }
+
+interface Size { width: number; height: number }
+interface Spot { index: number; x: number; y: number; rotated: boolean }
+
+/** Which photo goes in first. */
+const PACK_ORDERS: ((a: Size, b: Size) => number)[] = [
+    (a, b) => Math.max(b.width, b.height) - Math.max(a.width, a.height),
+    (a, b) => b.width * b.height - a.width * a.height,
+    (a, b) => Math.min(b.width, b.height) - Math.min(a.width, a.height),
+    (a, b) => b.height - a.height || b.width - a.width,
+];
+
+/** Puts photos on as many sheets as it takes. Sizes and sheet include the gap. */
+const packInOrder = (order: number[], sizes: Size[], sheet: Size, allowRotation: boolean, score: FitScore | undefined, refill: boolean) => {
+    const open: { packer: Packer, spots: Spot[] }[] = [];
+    for (const index of order) {
+        const { width, height } = sizes[index];
+        let done = false;
+        // With refill, a space left on any earlier sheet will do.
+        for (let at = refill ? 0 : Math.max(0, open.length - 1); at < open.length && !done; at++) {
+            const spot = open[at].packer.pack(width, height, allowRotation, score);
+            if (!spot) continue;
+            open[at].spots.push({ index, x: spot.x, y: spot.y, rotated: spot.rotated });
+            done = true;
+        }
+        if (done) continue;
+        const packer = new Packer(sheet.width, sheet.height);
+        const spot = packer.pack(width, height, allowRotation, score) ?? { x: 0, y: 0, rotated: false };
+        open.push({ packer, spots: [{ index, x: spot.x, y: spot.y, rotated: spot.rotated }] });
+    }
+    return open.map(({ spots }) => spots);
+};
+
+/** No single recipe is best for every set of photos: try several, keep the one with the fewest sheets. */
+const packBest = (sizes: Size[], sheet: Size, allowRotation: boolean) => {
+    const area = sizes.reduce((sum, { width, height }) => sum + width * height, 0);
+    const fewest = Math.ceil(area / (sheet.width * sheet.height) - 1e-9); // no layout can beat this
+    let best: Spot[][] | null = null;
+    // Stop looking after a while: with hundreds of photos the sliders must stay smooth.
+    const giveUp = performance.now() + 40;
+    for (const compare of PACK_ORDERS) {
+        const order = sizes.map((_, index) => index).sort((a, b) => compare(sizes[a], sizes[b]));
+        for (const score of FIT_SCORES) {
+            if (best && (best.length <= fewest || performance.now() > giveUp)) return best;
+            const sheets = packInOrder(order, sizes, sheet, allowRotation, score, true);
+            if (!best || sheets.length < best.length) best = sheets;
+        }
+    }
+    return best ?? [];
+};
 
 const PAPER_SIZES = {
     A4: { width: 210, height: 297, label: "A4", short: "A4", sub: "210 × 297 mm" },
@@ -1590,51 +1646,29 @@ export default function PrintNest() {
             return { ...img, width: finalW, height: finalH, clamped };
         });
 
-        // 2. Order
-        if (sortStrategy === 'smart') {
-            todoList.sort((a, b) => Math.max(b.width, b.height) - Math.max(a.width, a.height));
-        }
-
-        // 3. Pack. The bin is grown by one gap so the trailing gap of the last
+        // 2. Pack. The sheet is grown by one gap so the trailing gap of the last
         // row/column falls outside the printable area rather than stealing
         // space from it (this is what made full-width images spill onto their
         // own page before).
-        const pages: PackedImage[][] = [];
-        let currentPageIndex = 0;
-        let currentPacker = new Packer(printableWidth + safeGap, printableHeight + safeGap);
-        let currentPageImages: PackedImage[] = [];
+        const sheet = { width: printableWidth + safeGap, height: printableHeight + safeGap };
+        const sizes = todoList.map(({ width, height }) => ({ width: width + safeGap, height: height + safeGap }));
+        const pages = sortStrategy === 'smart'
+            ? packBest(sizes, sheet, allowRotation)
+            // The user's own order: never put a photo on a sheet before the previous one.
+            : packInOrder(sizes.map((_, index) => index), sizes, sheet, allowRotation, undefined, false);
 
-        for (const img of todoList) {
-            const wWithGap = img.width + safeGap;
-            const hWithGap = img.height + safeGap;
-
-            let node = currentPacker.pack(wWithGap, hWithGap, allowRotation);
-
-            if (!node) {
-                if (currentPageImages.length > 0) {
-                    pages.push(currentPageImages);
-                    currentPageIndex++;
-                }
-                currentPacker = new Packer(printableWidth + safeGap, printableHeight + safeGap);
-                currentPageImages = [];
-                node = currentPacker.pack(wWithGap, hWithGap, allowRotation);
-                if (!node) node = { x: 0, y: 0, rotated: false }; // Fallback
-            }
-
-            currentPageImages.push({
+        return pages.map((spots, pageIndex) => spots.map(({ index, x, y, rotated }) => {
+            const img = todoList[index];
+            return {
                 ...img,
-                x: node.x,
-                y: node.y,
-                rotated: node.rotated,
-                pageIndex: currentPageIndex,
-                renderWidth: node.rotated ? img.height : img.width,
-                renderHeight: node.rotated ? img.width : img.height,
-            });
-        }
-
-        if (currentPageImages.length > 0) pages.push(currentPageImages);
-
-        return pages;
+                x,
+                y,
+                rotated,
+                pageIndex,
+                renderWidth: rotated ? img.height : img.width,
+                renderHeight: rotated ? img.width : img.height,
+            };
+        }));
     }, [images, paperSize, margin, gap, allowRotation, baseSize, sortStrategy, maxMargin]);
 
     // --- DERIVED ---
@@ -1975,7 +2009,7 @@ export default function PrintNest() {
                                     />
                                     <p className={`text-sm leading-snug ${MUTED}`}>
                                         {sortStrategy === 'smart'
-                                            ? 'Largest first, which usually fits the most per sheet.'
+                                            ? 'Fills every gap to use as few sheets as possible.'
                                             : 'Placed in the order shown under Photos.'}
                                     </p>
                                 </div>
@@ -2073,7 +2107,7 @@ export default function PrintNest() {
                                                 aria-pressed={selectedIds.includes(img.id)}
                                                 className={`flex items-center gap-3 flex-1 min-w-0 text-left rounded-cut ${FOCUS}`}
                                             >
-                                                <img src={img.src} alt="" className="w-12 h-12 shrink-0 object-cover bg-white border-2 border-white" />
+                                                <img src={img.src} alt="" draggable={false} className="w-12 h-12 shrink-0 object-cover bg-white border-2 border-white" />
                                                 <span className="flex-1 min-w-0">
                                                     <span className="block text-[15px] font-semibold truncate">{img.name}</span>
                                                     <span className={`block text-sm tabular-nums truncate ${MUTED}`}>
@@ -2303,6 +2337,7 @@ export default function PrintNest() {
                                                                 <img
                                                                     src={img.src}
                                                                     alt=""
+                                                                    draggable={false}
                                                                     className="absolute object-cover"
                                                                     style={{
                                                                         width: `${img.width}mm`,
@@ -2314,7 +2349,7 @@ export default function PrintNest() {
                                                                     }}
                                                                 />
                                                             ) : (
-                                                                <img src={img.src} alt="" className="w-full h-full object-cover block" />
+                                                                <img src={img.src} alt="" draggable={false} className="w-full h-full object-cover block" />
                                                             )}
                                                         </div>
                                                     ))}
@@ -2404,7 +2439,7 @@ export default function PrintNest() {
                     >
                         <EdgeTicks scale={previewScale} />
                         {selectedImage ? (<>
-                            <img src={selectedImage.src} alt="" className="w-11 h-11 tiny:hidden shrink-0 object-cover bg-white border-2 border-white" />
+                            <img src={selectedImage.src} alt="" draggable={false} className="w-11 h-11 tiny:hidden shrink-0 object-cover bg-white border-2 border-white" />
                             <div className="flex-1 min-w-0">
                                 <p className="text-base leading-tight font-bold truncate">{selectedImage.name}</p>
                                 {selectedPlaced && (
