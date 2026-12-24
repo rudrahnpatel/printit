@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
+import React, { createContext, useState, useContext, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import {
     AlertCircle,
     ChevronDown,
@@ -213,14 +213,34 @@ const packBest = (sizes: Size[], sheet: Size, allowRotation: boolean) => {
 };
 
 const PAPER_SIZES = {
-    A4: { width: 210, height: 297, label: "A4", short: "A4", sub: "210 × 297 mm" },
-    Letter: { width: 215.9, height: 279.4, label: "Letter", short: "Letter", sub: "8.5 × 11 in" },
-    Legal: { width: 215.9, height: 355.6, label: "Legal", short: "Legal", sub: "8.5 × 14 in" },
-    A3: { width: 297, height: 420, label: "A3", short: "A3", sub: "297 × 420 mm" },
-    Photo4x6: { width: 101.6, height: 152.4, label: "4×6 Photo", short: "4×6", sub: "4 × 6 in" },
+    A4: { width: 210, height: 297, label: "A4", short: "A4" },
+    Letter: { width: 215.9, height: 279.4, label: "Letter", short: "Letter" },
+    Legal: { width: 215.9, height: 355.6, label: "Legal", short: "Legal" },
+    A3: { width: 297, height: 420, label: "A3", short: "A3" },
+    Photo4x6: { width: 101.6, height: 152.4, label: "4×6 Photo", short: "4×6" },
 };
 
 type PaperKey = keyof typeof PAPER_SIZES;
+
+/** What sizes are shown in. All state and all layout stays in mm. */
+type Unit = 'mm' | 'in';
+const UNIT_KEY = 'ezzprint-unit';
+const MM_PER_INCH = 25.4;
+const UnitContext = createContext<Unit>('mm');
+
+/** Everything about a unit that a number field, slider or text needs. */
+const UNITS = {
+    mm: { inMM: 1, digits: 1, step: 1, bigStep: 5 },
+    in: { inMM: MM_PER_INCH, digits: 2, step: 0.05, bigStep: 0.2 },
+};
+/** mm as a number in the unit. Limits are rounded inwards, so they stay valid. */
+const inUnit = (mm: number, unit: Unit, round: (v: number) => number = Math.round) => {
+    const { inMM, digits } = UNITS[unit];
+    return round(Number((mm / inMM * 10 ** digits).toFixed(6))) / 10 ** digits;
+};
+const lengthText = (mm: number, unit: Unit) => `${inUnit(mm, unit)} ${unit}`;
+const sizeText = (w: number, h: number, unit: Unit) => `${inUnit(w, unit)} × ${inUnit(h, unit)} ${unit}`;
+const otherUnit = (unit: Unit): Unit => (unit === 'mm' ? 'in' : 'mm');
 
 /** CSS defines 1mm as exactly 96/25.4 px, so previews line up with print output. */
 const PX_PER_MM = 96 / 25.4;
@@ -261,13 +281,16 @@ const RULER_PX = 20;
 /** Things that are the same size in most of the world, in mm. */
 const OBJECTS = {
     // ISO/IEC 7810 ID-1: bank cards, and many licences and student IDs.
-    card: { label: 'Bank card or student ID', tag: 'Card', width: 85.6, height: 53.98, size: '85.6 × 54 mm' },
-    // 15 cm of scale, plus the blank ends that real rulers have.
-    ruler: { label: '15 cm ruler', tag: 'Ruler', width: 156, height: 28, size: 'marked in mm' },
-    passport: { label: 'Passport photo', tag: 'Passport photo', width: 35, height: 45, size: '35 × 45 mm' },
+    card: { label: 'Bank card or student ID', tag: 'Card', width: 85.6, height: 53.98 },
+    // 6 inches of scale (a bit more than 15 cm), plus the blank ends that real rulers have.
+    ruler: { label: 'Ruler', tag: 'Ruler', width: 158.4, height: 28 },
+    passport: { label: 'Passport photo', tag: 'Passport photo', width: 35, height: 45 },
 };
 type ObjectKind = keyof typeof OBJECTS;
 const RULER_END_MM = 3;
+const objectText = (kind: ObjectKind, unit: Unit) => (
+    kind === 'ruler' ? '15 cm and 6 inches' : sizeText(OBJECTS[kind].width, OBJECTS[kind].height, unit)
+);
 
 /** Smallest longest side when several photos are resized together. */
 const MIN_SIDE_MM = 10;
@@ -287,7 +310,10 @@ const objectSize = ({ kind, turned }: Pick<PlacedObject, 'kind' | 'turned'>) => 
 };
 
 /** The printed check line needs this much margin to sit in. */
-const CHECK_LINE_MM = 50;
+const CHECK_LINE = {
+    mm: { length: 50, tick: 10, text: '5 cm' },
+    in: { length: 2 * MM_PER_INCH, tick: MM_PER_INCH / 4, text: '2 inches' },
+};
 const CHECK_LINE_MARGIN_MM = 8;
 
 const SCREEN_KEY = 'ezzprint-screen-px-per-mm';
@@ -301,9 +327,6 @@ const writeStored = (key: string, value: string) => {
     try { localStorage.setItem(key, value); } catch { /* private mode: just not remembered */ }
 };
 
-const round1 = (v: number) => Math.round(v * 10) / 10;
-const sizeMM = (w: number, h: number) => `${round1(w)} × ${round1(h)} mm`;
-const sizeInches = (w: number, h: number) => `${(w / 25.4).toFixed(1)} × ${(h / 25.4).toFixed(1)} in`;
 
 /** Everyday things to compare a print with. Longest side first, in mm. */
 const FAMILIAR: [string, number, number][] = [
@@ -400,22 +423,25 @@ function ToggleRow({ id, label, hint, checked, onChange }: {
  * minimum of 20 can still be typed as "1", "15", "150" without the first
  * keystroke being clamped. 16px text on touch stops iOS zooming on focus.
  */
-function NumberField({ id, label, value, min, max, onChange, className = '', hug = false }: {
-    id: string, label?: string, value: number, min: number, max: number,
+function NumberField({ id, label, value, min, max, digits = 1, onChange, className = '', hug = false }: {
+    id: string, label?: string, value: number, min: number, max: number, digits?: number,
     onChange: (v: number) => void, className?: string, hug?: boolean // hug: as wide as its digits
 }) {
     const [draft, setDraft] = useState<string | null>(null);
-    const round = (v: number) => Math.round(v * 10) / 10;
+    const round = (v: number) => Number(v.toFixed(digits));
+    const shown = String(draft ?? value);
+    const points = shown.split('.').length - 1; // much narrower than a digit
     return (
         <input
             id={id}
             type="number"
             inputMode="decimal"
+            step="any"
             aria-label={label}
             min={min}
             max={max}
             value={draft ?? value}
-            style={hug ? { width: `${String(draft ?? value).length * 0.46 + 0.1}em` } : undefined}
+            style={hug ? { width: `${(shown.length - points) * 0.46 + points * 0.22 + 0.1}em` } : undefined}
             onFocus={(e) => e.target.select()}
             onChange={(e) => {
                 const raw = e.target.value;
@@ -437,21 +463,25 @@ const RANGE = `w-full h-6 touch:h-8 appearance-none bg-transparent cursor-pointe
 const rangeFill = (value: number, min: number, max: number) => ({ ['--fill' as string]: `${((value - min) / (max - min)) * 100}%` });
 
 /** The one number that matters most: big enough to read from across the desk. */
-function SizeDial({ id, label, value, unit, min, max, onChange, notes }: {
-    id: string, label: string, value: number, unit: string, min: number, max: number,
-    onChange: (v: number) => void, notes: string[]
+function SizeDial({ id, label, value, unit, min, max, step = 1, digits = 1, onChange, notes, aside }: {
+    id: string, label: string, value: number, unit: string, min: number, max: number, step?: number, digits?: number,
+    onChange: (v: number) => void, notes: string[], aside: React.ReactNode
 }) {
     let ticks = '';
-    for (let at = Math.ceil(min / 5) * 5; at <= max; at += 5) {
-        if (at % 10 && max - min > 300) continue;
-        ticks += `M${at} 14v${at % 50 === 0 ? -14 : at % 10 === 0 ? -9 : -5}`;
+    const [tick, perMiddle, perLong] = unit === 'in' ? [0.25, 2, 4] : [5, 2, 10];
+    for (let i = Math.ceil(min / tick); i * tick <= max; i++) {
+        if (i % perMiddle && max - min > tick * 60) continue;
+        ticks += `M${i * tick} 14v${i % perLong === 0 ? -14 : i % perMiddle === 0 ? -9 : -5}`;
     }
     return (
         <div>
-            <label htmlFor={`${id}-value`} className={LABEL}>{label}</label>
+            <div className="flex items-center justify-between gap-2">
+                <label htmlFor={`${id}-value`} className={LABEL}>{label}</label>
+                {aside}
+            </div>
             <div className="flex items-end justify-between gap-3 mt-1">
                 <span className="flex items-baseline gap-2 font-display font-bold border-b-2 border-dashed border-line/50 focus-within:border-solid focus-within:border-handle">
-                    <NumberField id={`${id}-value`} label={`${label} in ${unit}`} value={value} min={min} max={max} onChange={onChange} hug className="h-[4.5rem] max-desk:h-14 text-[5.25rem] max-desk:text-6xl" />
+                    <NumberField id={`${id}-value`} label={`${label} in ${unit}`} value={value} min={min} max={max} digits={digits} onChange={onChange} hug className="h-[4.5rem] max-desk:h-14 text-[5.25rem] max-desk:text-6xl" />
                     <span className="text-3xl select-none">{unit}</span>
                 </span>
                 <span className={`text-sm leading-snug text-right pb-1 ${MUTED}`}>
@@ -468,6 +498,7 @@ function SizeDial({ id, label, value, unit, min, max, onChange, notes }: {
                 aria-label={label}
                 min={min}
                 max={max}
+                step={step}
                 value={value}
                 onChange={(e) => onChange(Number(e.target.value))}
                 style={rangeFill(value, min, max)}
@@ -477,23 +508,26 @@ function SizeDial({ id, label, value, unit, min, max, onChange, notes }: {
     );
 }
 
-function Stepper({ id, label, value, min, max, step = 1, unit, onChange }: {
-    id: string, label: string, value: number, min: number, max: number, step?: number, unit: string,
-    onChange: (v: number) => void
+/** A length in mm, shown and changed in the chosen unit. */
+function Stepper({ id, label, value, min, max, onChange }: {
+    id: string, label: string, value: number, min: number, max: number, onChange: (mm: number) => void
 }) {
-    const set = (v: number) => onChange(clamp(Math.round(v * 10) / 10, min, max));
+    const unit = useContext(UnitContext);
+    const { inMM, digits, step } = UNITS[unit];
+    const shown = inUnit(value, unit);
+    const set = (v: number) => onChange(clamp(Number(v.toFixed(digits)) * inMM, min, max));
     return (
         <div>
             <label htmlFor={id} className={LABEL}>{label}</label>
             <div className="flex items-center justify-between border-b-[1.5px] border-line/70 focus-within:border-handle">
-                <button type="button" aria-label={`Decrease ${label}`} onClick={() => set(value - step)} disabled={value <= min} className={`${ICON_BUTTON} -ml-2`}>
+                <button type="button" aria-label={`Decrease ${label}`} onClick={() => set(shown - step)} disabled={value <= min} className={`${ICON_BUTTON} -ml-2`}>
                     <Minus className="w-4 h-4" />
                 </button>
                 <span className="flex items-baseline gap-1">
-                    <NumberField id={id} value={value} min={min} max={max} onChange={onChange} hug className="h-11 text-3xl text-center" />
+                    <NumberField id={id} value={shown} min={inUnit(min, unit, Math.ceil)} max={inUnit(max, unit, Math.floor)} digits={digits} onChange={set} hug className="h-11 text-3xl text-center" />
                     <span className="text-[15px] font-semibold select-none">{unit}</span>
                 </span>
-                <button type="button" aria-label={`Increase ${label}`} onClick={() => set(value + step)} disabled={value >= max} className={`${ICON_BUTTON} -mr-2`}>
+                <button type="button" aria-label={`Increase ${label}`} onClick={() => set(shown + step)} disabled={value >= max} className={`${ICON_BUTTON} -mr-2`}>
                     <Plus className="w-4 h-4" />
                 </button>
             </div>
@@ -521,13 +555,33 @@ function Segmented<T extends string>({ label, value, options, onChange }: {
     );
 }
 
+function UnitSwitch({ value, onChange }: { value: Unit, onChange: (unit: Unit) => void }) {
+    return (
+        <div role="group" aria-label="Unit" className="flex shrink-0 rounded-cut border-[1.5px] border-line/50">
+            {(['mm', 'in'] as const).map((unit) => (
+                <button
+                    key={unit}
+                    type="button"
+                    aria-pressed={value === unit}
+                    aria-label={unit === 'mm' ? 'Millimetres' : 'Inches'}
+                    onClick={() => onChange(unit)}
+                    className={`h-7 w-9 touch:h-9 touch:w-11 text-sm font-semibold transition-colors ${FOCUS} ${value === unit ? 'bg-chalk text-ink' : 'hover:bg-line/10'}`}
+                >
+                    {unit}
+                </button>
+            ))}
+        </div>
+    );
+}
+
 /** Paper sizes drawn to a common scale, so the choice is visual. */
 function PaperPicker({ value, onChange }: { value: PaperKey, onChange: (v: PaperKey) => void }) {
+    const unit = useContext(UnitContext);
     return (
         <fieldset>
             <legend className={`w-full flex items-baseline justify-between mb-1.5 ${LABEL}`}>
                 Paper size
-                <span className={`text-sm font-normal ${MUTED}`}>{PAPER_SIZES[value].sub}</span>
+                <span className={`text-sm font-normal ${MUTED}`}>{sizeText(PAPER_SIZES[value].width, PAPER_SIZES[value].height, unit)}</span>
             </legend>
             <div className="grid grid-cols-5 gap-1.5">
                 {(Object.keys(PAPER_SIZES) as PaperKey[]).map((key) => {
@@ -536,7 +590,7 @@ function PaperPicker({ value, onChange }: { value: PaperKey, onChange: (v: Paper
                     return (
                         <label
                             key={key}
-                            title={paper.sub}
+                            title={sizeText(paper.width, paper.height, unit)}
                             className={`h-[4.25rem] flex flex-col items-center justify-end gap-1.5 pb-2 rounded-cut border-[1.5px] cursor-pointer transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-fg
                                 ${active ? 'border-handle bg-handle/15' : 'border-dashed border-line/45 hover:border-line/80 hover:bg-line/10'}`}
                         >
@@ -546,7 +600,7 @@ function PaperPicker({ value, onChange }: { value: PaperKey, onChange: (v: Paper
                                 value={key}
                                 checked={active}
                                 onChange={() => onChange(key)}
-                                aria-label={`${paper.label}, ${paper.sub}`}
+                                aria-label={`${paper.label}, ${sizeText(paper.width, paper.height, unit)}`}
                                 className="sr-only"
                             />
                             <span
@@ -563,20 +617,31 @@ function PaperPicker({ value, onChange }: { value: PaperKey, onChange: (v: Paper
     );
 }
 
-/** cm ruler. `mark` highlights the span of the selected image. */
+/** Marks of a ruler: how far apart to number them, how finely to divide, and how long mark i is (0 to 1). */
+const rulerMarks = (unit: Unit, mm: number) => {
+    const major = unit === 'in' ? MM_PER_INCH : 10;
+    const parts = unit === 'in'
+        ? [16, 8, 4, 2].find((n) => major * mm / n >= 4) ?? 1
+        : mm >= 3 ? 10 : mm >= 0.9 ? 2 : 1;
+    const weight = (i: number) => (i % parts === 0 ? 1 : (i * 2) % parts === 0 ? 0.66 : unit === 'in' && (i * 4) % parts === 0 ? 0.5 : 0.33);
+    return { major, parts, weight };
+};
+
+/** cm or inch ruler. `mark` highlights the span of the selected image. */
 const SheetRuler = React.memo(function SheetRuler({ lengthMM, scale, vertical = false, markStart, markLength }: {
     lengthMM: number, scale: number, vertical?: boolean, markStart?: number, markLength?: number
 }) {
     const mm = PX_PER_MM * scale;
-    const labelEvery = [1, 2, 5, 10].find((cm) => cm * 10 * mm >= 20) ?? 10;
-    const tickEvery = mm >= 3 ? 1 : mm >= 0.9 ? 5 : 10;
+    const { major, parts, weight } = rulerMarks(useContext(UnitContext), mm);
+    const labelEvery = [1, 2, 5, 10].find((n) => n * major * mm >= 20) ?? 10;
     let ticks = '';
     const labels: number[] = [];
-    for (let at = 0; at <= lengthMM; at += tickEvery) {
-        const size = at % 10 === 0 ? 6 : at % 5 === 0 ? 4 : 2;
+    for (let i = 0; i * major / parts <= lengthMM; i++) {
+        const at = i * major / parts;
+        const size = Math.round(weight(i) * 6);
         const pos = (at * mm).toFixed(2);
         ticks += vertical ? `M${RULER_PX} ${pos}h${-size}` : `M${pos} ${RULER_PX}v${-size}`;
-        if (at % (labelEvery * 10) === 0 && at > 0 && (lengthMM - at) * mm > 6) labels.push(at);
+        if (i % (labelEvery * parts) === 0 && i > 0 && (lengthMM - at) * mm > 6) labels.push(i / parts);
     }
     const length = lengthMM * mm;
     return (
@@ -595,31 +660,32 @@ const SheetRuler = React.memo(function SheetRuler({ lengthMM, scale, vertical = 
                 />
             )}
             <path d={ticks} stroke="currentColor" strokeWidth={1} fill="none" />
-            {labels.map((at) => (
+            {labels.map((n) => (
                 <text
-                    key={at}
+                    key={n}
                     className="fill-current font-display font-semibold"
                     fontSize={12}
                     textAnchor="middle"
-                    {...(vertical ? { x: 6, y: at * mm + 4 } : { x: at * mm, y: 10 })}
+                    {...(vertical ? { x: 6, y: n * major * mm + 4 } : { x: n * major * mm, y: 10 })}
                 >
-                    {at / 10}
+                    {n}
                 </text>
             ))}
         </svg>
     );
 });
 
-/** Millimetre marks along the edge of the steel ruler, true to the preview. */
+/** Marks along the edge of the steel ruler, true to the preview. */
 function EdgeTicks({ scale }: { scale: number }) {
     const mm = PX_PER_MM * scale;
-    const every = mm >= 3 ? 1 : mm >= 0.9 ? 5 : 10;
+    const { major, parts, weight } = rulerMarks(useContext(UnitContext), mm);
+    const span = major * (major === 10 ? 5 : 2); // the longest mark repeats every 5 cm or 2 inches
     let ticks = '';
-    for (let at = 0; at < 50; at += every) ticks += `M${(at * mm + 0.5).toFixed(2)} 0v${at === 0 ? 12 : at % 10 === 0 ? 9 : at % 5 === 0 ? 6 : 4}`;
+    for (let i = 0; i * major / parts < span - 0.01; i++) ticks += `M${(i * major / parts * mm + 0.5).toFixed(2)} 0v${i === 0 ? 12 : Math.round(weight(i) * 9)}`;
     return (
         <svg aria-hidden="true" className="absolute top-0 left-3 w-[calc(100%-1.5rem)] h-3 text-ink">
             <defs>
-                <pattern id="edge-ticks" width={50 * mm} height={12} patternUnits="userSpaceOnUse">
+                <pattern id="edge-ticks" width={span * mm} height={12} patternUnits="userSpaceOnUse">
                     <path d={ticks} stroke="currentColor" strokeWidth={1} />
                 </pattern>
             </defs>
@@ -629,7 +695,7 @@ function EdgeTicks({ scale }: { scale: number }) {
 }
 
 /** The cut mark and size tag of the selected photo, at a constant on-screen size. */
-function CutMarks({ left, top, width, height, scale, scissors }: { left: number, top: number, width: number, height: number, scale: number, scissors: boolean }) {
+function CutMarks({ left, top, width, height, scale, scissors, text }: { left: number, top: number, width: number, height: number, scale: number, scissors: boolean, text: string }) {
     const w = width * PX_PER_MM * scale;
     const h = height * PX_PER_MM * scale;
     return (
@@ -645,7 +711,7 @@ function CutMarks({ left, top, width, height, scale, scissors }: { left: number,
             )}
             {w >= 120 && h >= 48 && (
                 <span className="absolute left-2 bottom-2 px-2 py-1 bg-handle text-ink font-display text-lg leading-none font-bold tabular-nums whitespace-nowrap">
-                    {sizeMM(width, height)}
+                    {text}
                 </span>
             )}
         </div>
@@ -679,14 +745,19 @@ const ObjectDrawing = React.memo(function ObjectDrawing({ kind, className, style
                 <>
                     <rect width={w} height={h} rx={1.5} fill="#F3D98B" fillOpacity={0.9} />
                     <path
-                        d={Array.from({ length: 151 }, (_, mm) => `M${RULER_END_MM + mm} 0v${mm % 10 === 0 ? 7 : mm % 5 === 0 ? 5 : 3}`).join('')}
+                        d={Array.from({ length: 151 }, (_, mm) => `M${RULER_END_MM + mm} 0v${mm % 10 === 0 ? 7 : mm % 5 === 0 ? 5 : 3}`).join('')
+                            + Array.from({ length: 97 }, (_, i) => `M${RULER_END_MM + i * MM_PER_INCH / 16} ${h}v${-(i % 16 === 0 ? 7 : i % 8 === 0 ? 5.5 : i % 4 === 0 ? 4 : i % 2 === 0 ? 3 : 2)}`).join('')}
                         stroke="#10201C"
                         strokeWidth={0.25}
                     />
                     {Array.from({ length: 16 }, (_, cm) => (
-                        <text key={cm} x={RULER_END_MM + cm * 10} y={13} fontSize={6} fill="#10201C" {...text}>{cm}</text>
+                        <text key={cm} x={RULER_END_MM + cm * 10} y={12} fontSize={5.5} fill="#10201C" {...text}>{cm}</text>
                     ))}
-                    <text x={RULER_END_MM + 2} y={23} fontSize={5} fill="#10201C" className="font-display font-semibold">cm</text>
+                    {Array.from({ length: 7 }, (_, inch) => (
+                        <text key={inch} x={RULER_END_MM + inch * MM_PER_INCH} y={20} fontSize={5.5} fill="#10201C" {...text}>{inch}</text>
+                    ))}
+                    <text x={RULER_END_MM + 5} y={12} fontSize={3.5} fill="#10201C" {...text}>cm</text>
+                    <text x={RULER_END_MM + 5} y={20} fontSize={3.5} fill="#10201C" {...text}>in</text>
                 </>
             )}
             {kind === 'passport' && (
@@ -705,6 +776,7 @@ const ObjectDrawing = React.memo(function ObjectDrawing({ kind, className, style
 function CompareMenu({ onSheet, onToggle, onClose }: {
     onSheet: PlacedObject[], onToggle: (kind: ObjectKind) => void, onClose: () => void
 }) {
+    const unit = useContext(UnitContext);
     const ref = useRef<HTMLDivElement>(null);
     useEffect(() => {
         ref.current?.querySelector<HTMLButtonElement>('[aria-pressed]')?.focus({ preventScroll: true });
@@ -730,7 +802,7 @@ function CompareMenu({ onSheet, onToggle, onClose }: {
             </div>
             <ul className="pb-2">
                 {(Object.keys(OBJECTS) as ObjectKind[]).map((kind) => {
-                    const { label, size, width, height } = OBJECTS[kind];
+                    const { label, width, height } = OBJECTS[kind];
                     const on = onSheet.some((o) => o.kind === kind);
                     const fit = Math.min(48 / width, 32 / height);
                     return (
@@ -746,7 +818,7 @@ function CompareMenu({ onSheet, onToggle, onClose }: {
                                 </span>
                                 <span className="flex-1 min-w-0">
                                     <span className="block text-[15px] leading-tight font-semibold">{label}</span>
-                                    <span className={`block text-sm ${MUTED}`}>{size}</span>
+                                    <span className={`block text-sm ${MUTED}`}>{objectText(kind, unit)}</span>
                                 </span>
                                 <span className={`text-[15px] font-bold ${on ? '' : 'text-accent'}`}>{on ? 'Remove' : 'Add'}</span>
                             </button>
@@ -782,7 +854,8 @@ function SheetObject({ object, mm, pageWidth, pageHeight, active, scrollRef, onA
     onTurn: () => void,
     onRemove: () => void,
 }) {
-    const { label, tag, size } = OBJECTS[object.kind];
+    const { label, tag } = OBJECTS[object.kind];
+    const unit = useContext(UnitContext);
     const { width, height } = objectSize(object);
     // Kept here while dragging, so the sheets do not re-render on every move.
     const [dragged, setDragged] = useState<{ x: number, y: number } | null>(null);
@@ -881,7 +954,7 @@ function SheetObject({ object, mm, pageWidth, pageHeight, active, scrollRef, onA
             <div
                 role="button"
                 tabIndex={0}
-                aria-label={`${label}, ${size}. Drag to move. Arrow keys move it, R turns it, Delete removes it.`}
+                aria-label={`${label}, ${objectText(object.kind, unit)}. Drag to move. Arrow keys move it, R turns it, Delete removes it.`}
                 data-object={object.kind}
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
@@ -917,20 +990,22 @@ function SheetObject({ object, mm, pageWidth, pageHeight, active, scrollRef, onA
 
 /** Printed in the bottom margin, so the real print size can be measured. */
 function CheckLine({ left, top }: { left: number, top: number }) {
-    const ticks = Array.from({ length: CHECK_LINE_MM / 10 + 1 }, (_, cm) => {
-        const end = cm === 0 || cm * 10 === CHECK_LINE_MM;
-        return `M${cm * 10} ${end ? 0 : 1}V${end ? 4 : 3}`;
+    const { length, tick, text } = CHECK_LINE[useContext(UnitContext)];
+    const count = Math.round(length / tick);
+    const ticks = Array.from({ length: count + 1 }, (_, i) => {
+        const end = i === 0 || i === count;
+        return `M${i * tick} ${end ? 0 : 1}V${end ? 4 : 3}`;
     }).join('');
     return (
         <svg
             className="check-line absolute overflow-visible"
             role="img"
-            aria-label="5 cm check line"
+            aria-label={`${text} check line`}
             viewBox="0 0 80 4"
             style={{ left: `${left}mm`, top: `${top}mm`, width: '80mm', height: '4mm' }}
         >
-            <path d={`M0 2H${CHECK_LINE_MM}${ticks}`} stroke="#18181b" strokeWidth={0.2} fill="none" />
-            <text x={CHECK_LINE_MM + 2} y={2.9} fontSize={2.6} fill="#18181b">This line is 5 cm</text>
+            <path d={`M0 2H${length}${ticks}`} stroke="#18181b" strokeWidth={0.2} fill="none" />
+            <text x={length + 2} y={2.9} fontSize={2.6} fill="#18181b">This line is {text}</text>
         </svg>
     );
 }
@@ -964,7 +1039,7 @@ const SECONDARY = `h-11 px-4 rounded-cut border-[1.5px] border-line/50 text-[15p
 /** What to hold against the screen, and how. */
 const MATCH_WITH: { kind: Exclude<ObjectKind, 'passport'>, label: string, how: string, noun: string }[] = [
     { kind: 'card', label: 'Card', how: 'Hold a bank card sideways, flat on the drawing. A student ID works too if it is the size of a bank card.', noun: 'card' },
-    { kind: 'ruler', label: 'Ruler', how: 'Hold any ruler against the drawing, with the zeros lined up.', noun: 'ruler' },
+    { kind: 'ruler', label: 'Ruler', how: 'Hold any ruler against the cm or inch marks, with the zeros lined up.', noun: 'ruler' },
 ];
 
 /**
@@ -1076,6 +1151,9 @@ export default function PrintNest() {
     const [pixelRatio, setPixelRatio] = useState(() => window.devicePixelRatio || 1);
     const [dialog, setDialog] = useState<'calibrate' | 'print' | null>(null);
     const [remindBeforePrint, setRemindBeforePrint] = useState(() => readStored(REMIND_KEY) !== 'off');
+    const [unit, setUnit] = useState<Unit>(() => (readStored(UNIT_KEY) === 'in' ? 'in' : 'mm'));
+    const { inMM, digits, step, bigStep } = UNITS[unit];
+    const size = (w: number, h: number) => sizeText(w, h, unit);
     const [checkLine, setCheckLine] = useState(() => readStored(CHECK_LINE_KEY) === 'on');
 
     // Real-life objects lying on the sheets to compare with (never printed)
@@ -1204,6 +1282,7 @@ export default function PrintNest() {
     }, []);
 
     useEffect(() => writeStored(REMIND_KEY, remindBeforePrint ? 'on' : 'off'), [remindBeforePrint]);
+    useEffect(() => writeStored(UNIT_KEY, unit), [unit]);
     useEffect(() => writeStored(CHECK_LINE_KEY, checkLine ? 'on' : 'off'), [checkLine]);
 
     const realScale = screenPxPerMM ? screenPxPerMM / pixelRatio / PX_PER_MM : 1;
@@ -1768,10 +1847,10 @@ export default function PrintNest() {
 
     const printableWidth = currentPaper.width - safeMargin * 2;
     const printableHeight = currentPaper.height - safeMargin * 2;
-    const checkLineFits = safeMargin >= CHECK_LINE_MARGIN_MM && printableWidth >= CHECK_LINE_MM;
+    const checkLineFits = safeMargin >= CHECK_LINE_MARGIN_MM && printableWidth >= CHECK_LINE[unit].length;
     const checkLineHint = checkLineFits
-        ? 'Measure it on the print. If it is 5 cm, every photo is the size shown here.'
-        : `Needs a margin of at least ${CHECK_LINE_MARGIN_MM} mm and a ${CHECK_LINE_MM} mm wide print area.`;
+        ? `Measure it on the print. If it is ${CHECK_LINE[unit].text}, every photo is the size shown here.`
+        : `Needs a margin of at least ${lengthText(CHECK_LINE_MARGIN_MM, unit)} and a ${lengthText(CHECK_LINE[unit].length, unit)} wide print area.`;
     const shrunk = Array.from(placedById.values()).filter((img) => img.clamped);
 
     /** Largest scale of an image that still fits on the paper. */
@@ -1799,10 +1878,12 @@ export default function PrintNest() {
         return Math.max(width, height);
     };
     const longestSides = selection.map((img) => longestSide(img) * Math.min(img.scale, maxScale(img)));
-    const [shortestSelected, longestSelected] = [Math.min(...longestSides), Math.max(...longestSides)].map(round1);
+    const [shortestSelected, longestSelected] = [Math.min(...longestSides), Math.max(...longestSides)].map((mm) => inUnit(mm, unit));
     const longestPossible = Math.floor(Math.max(MIN_SIDE_MM, ...selection.map((img) => longestSide(img) * maxScale(img))));
-    const setSelectedLongest = (mm: number) => {
-        const wanted = clamp(mm, MIN_SIDE_MM, longestPossible);
+    const [longestMin, longestMax] = [inUnit(MIN_SIDE_MM, unit, Math.ceil), inUnit(longestPossible, unit, Math.floor)];
+    /** In the chosen unit. */
+    const setSelectedLongest = (length: number) => {
+        const wanted = clamp(length, longestMin, longestMax) * inMM;
         setImages((prev) => prev.map((img) => (
             selectedIds.includes(img.id) ? { ...img, scale: Math.min(wanted / longestSide(img), maxScale(img)) } : img
         )));
@@ -1829,6 +1910,10 @@ export default function PrintNest() {
             handleFileUpload(e.dataTransfer.files);
         },
     };
+
+    // Every fifth line of the mat is bold: 5 cm, or 1 inch.
+    const matLine = (unit === 'mm' ? 10 : MM_PER_INCH / 5) * PX_PER_MM * previewScale;
+    const unitSwitch = <UnitSwitch value={unit} onChange={setUnit} />;
 
     const zoomControls = (
         <>
@@ -1877,6 +1962,7 @@ export default function PrintNest() {
     );
 
     return (
+        <UnitContext.Provider value={unit}>
         <div className="app-container overflow-hidden bg-panel text-fg selection:bg-handle selection:text-ink">
 
             {/* Single shared file input so every "add images" affordance works. */}
@@ -1952,20 +2038,24 @@ export default function PrintNest() {
                                     <SizeDial
                                         id="target-size"
                                         label="Longest side of every photo"
-                                        value={clamp(targetSize, 20, maxTargetSize)}
-                                        unit="mm"
-                                        min={20}
-                                        max={maxTargetSize}
-                                        onChange={setTargetSize}
+                                        aside={unitSwitch}
+                                        value={inUnit(clamp(targetSize, 20, maxTargetSize), unit)}
+                                        unit={unit}
+                                        digits={digits}
+                                        step={step}
+                                        min={inUnit(20, unit, Math.ceil)}
+                                        max={inUnit(maxTargetSize, unit, Math.floor)}
+                                        onChange={(v) => setTargetSize(v * inMM)}
                                         notes={[
                                             ...(familiarLength(targetSize) ? [`As long as ${familiarLength(targetSize)}`] : []),
-                                            `${(targetSize / 25.4).toFixed(1)} inches`,
+                                            lengthText(targetSize, otherUnit(unit)),
                                         ]}
                                     />
                                 ) : (
                                     <SizeDial
                                         id="global-scale"
                                         label="Scale of every photo"
+                                        aside={unitSwitch}
                                         value={globalScale}
                                         unit="%"
                                         min={10}
@@ -1986,8 +2076,8 @@ export default function PrintNest() {
                             <section className={SECTION}>
                                 <PaperPicker value={paperSize} onChange={setPaperSize} />
                                 <div className="grid grid-cols-2 gap-6">
-                                    <Stepper id="margin" label="Margin" value={margin} min={0} max={maxMargin} unit="mm" onChange={setMargin} />
-                                    <Stepper id="gap" label="Gap" value={gap} min={0} max={MAX_GAP_MM} unit="mm" onChange={setGap} />
+                                    <Stepper id="margin" label="Margin" value={margin} min={0} max={maxMargin} onChange={setMargin} />
+                                    <Stepper id="gap" label="Gap" value={gap} min={0} max={MAX_GAP_MM} onChange={setGap} />
                                 </div>
                                 <ToggleRow
                                     id="auto-rotate"
@@ -2019,7 +2109,7 @@ export default function PrintNest() {
                                 <SectionTitle>Exact size</SectionTitle>
                                 <ToggleRow
                                     id="check-line"
-                                    label="Print a 5 cm check line"
+                                    label={`Print a ${unit === 'mm' ? '5 cm' : '2 inch'} check line`}
                                     hint={checkLineHint}
                                     checked={checkLine}
                                     onChange={setCheckLine}
@@ -2111,7 +2201,7 @@ export default function PrintNest() {
                                                 <span className="flex-1 min-w-0">
                                                     <span className="block text-[15px] font-semibold truncate">{img.name}</span>
                                                     <span className={`block text-sm tabular-nums truncate ${MUTED}`}>
-                                                        {placed && sizeMM(placed.width, placed.height)}
+                                                        {placed && size(placed.width, placed.height)}
                                                         {placed && stats.pages > 1 && ` · Sheet ${placed.pageIndex + 1}`}
                                                         {img.scale !== 1 && ` · ${(img.scale * 100).toFixed(0)}%`}
                                                     </span>
@@ -2163,7 +2253,7 @@ export default function PrintNest() {
                 {/* Desktop toolbar (phones get a floating zoom pill) */}
                 <div className="hidden desk:flex no-print shrink-0 h-14 items-center justify-between gap-3 px-5 bg-mat border-b border-line/30">
                     <p className="min-w-0 truncate font-display text-[1.375rem] leading-tight font-bold">
-                        {currentPaper.label}<span className="hidden xl:inline">, {currentPaper.sub}</span>
+                        {currentPaper.label}<span className="hidden xl:inline">, {size(currentPaper.width, currentPaper.height)}</span>
                     </p>
                     <div className="flex items-center gap-1 shrink-0">
                         {hasImages && (
@@ -2195,9 +2285,9 @@ export default function PrintNest() {
                 <div
                     className="print-stage mat-grid relative flex-1 min-h-0"
                     style={{
-                        ['--cm' as string]: `${10 * PX_PER_MM * previewScale}px`,
-                        // Too small to tell apart: leave only the 5 cm lines.
-                        ['--small-line' as string]: 10 * PX_PER_MM * previewScale < 7 ? 0 : 0.12,
+                        ['--cm' as string]: `${matLine}px`,
+                        // Too small to tell apart: leave only the bold lines.
+                        ['--small-line' as string]: matLine < 7 ? 0 : 0.12,
                     }}
                 >
                     {/* Scroll surface */}
@@ -2331,7 +2421,7 @@ export default function PrintNest() {
                                                                 width: `${img.renderWidth}mm`,
                                                                 height: `${img.renderHeight}mm`,
                                                             }}
-                                                            title={`${img.name} (${sizeMM(img.width, img.height)})`}
+                                                            title={`${img.name} (${size(img.width, img.height)})`}
                                                         >
                                                             {img.rotated ? (
                                                                 <img
@@ -2363,6 +2453,7 @@ export default function PrintNest() {
                                                             height={img.renderHeight}
                                                             scale={previewScale}
                                                             scissors={img === marked}
+                                                            text={size(img.renderWidth, img.renderHeight)}
                                                         />
                                                     ))}
 
@@ -2449,30 +2540,31 @@ export default function PrintNest() {
                                                 <AlertCircle className="inline w-3 h-3 -mt-0.5" aria-hidden="true" /> Largest that fits ·{' '}
                                             </span>
                                         )}
-                                        {selectedLike && `Like ${selectedLike} · `}
-                                        {sizeInches(selectedPlaced.width, selectedPlaced.height)}
+                                        {sizeText(selectedPlaced.width, selectedPlaced.height, otherUnit(unit))}
+                                        {selectedLike && ` · like ${selectedLike}`}
                                     </p>
                                 )}
                             </div>
 
                             <div className="order-last w-full flex items-center gap-2 land:order-none land:w-auto xl:desk:order-none xl:desk:w-auto">
                                 {selectedPlaced && selectedBase && (
-                                    <div role="group" aria-label="Printed size in mm" className="flex items-center gap-1.5 shrink-0">
+                                    <div role="group" aria-label={`Printed size in ${unit}`} className="flex items-center gap-1.5 shrink-0">
                                         {(['width', 'height'] as const).map((side) => (
                                             <React.Fragment key={side}>
                                                 {side === 'height' && <span className="text-[15px] font-semibold">×</span>}
                                                 <NumberField
                                                     id={`selected-${side}`}
-                                                    label={`Printed ${side} in mm`}
-                                                    value={round1(selectedPlaced[side])}
-                                                    min={round1(selectedBase[side] * 0.1)}
-                                                    max={Math.floor(selectedBase[side] * selectedMaxScale * 10) / 10}
-                                                    onChange={(mm) => setSelectedSide(side, mm)}
+                                                    label={`Printed ${side} in ${unit}`}
+                                                    value={inUnit(selectedPlaced[side], unit)}
+                                                    digits={digits}
+                                                    min={inUnit(selectedBase[side] * 0.1, unit)}
+                                                    max={inUnit(selectedBase[side] * selectedMaxScale, unit, Math.floor)}
+                                                    onChange={(v) => setSelectedSide(side, v * inMM)}
                                                     className="w-16 h-10 text-center text-[1.375rem] !bg-white !rounded-[2px] border-[1.5px] !border-ink focus:!ring-2 focus:!ring-handle"
                                                 />
                                             </React.Fragment>
                                         ))}
-                                        <span className="text-[15px] font-semibold select-none">mm</span>
+                                        <span className="text-[15px] font-semibold select-none">{unit}</span>
                                     </div>
                                 )}
                                 <div className="flex-1 min-w-0 flex items-center land:w-44 land:flex-none xl:desk:w-48 xl:desk:flex-none">
@@ -2506,8 +2598,8 @@ export default function PrintNest() {
                                 </p>
                                 <p className={`text-sm tabular-nums truncate ${MUTED}`}>
                                     {shortestSelected === longestSelected
-                                        ? `Longest side ${longestSelected} mm`
-                                        : `Longest side ${shortestSelected} to ${longestSelected} mm`}
+                                        ? `Longest side ${longestSelected} ${unit}`
+                                        : `Longest side ${shortestSelected} to ${longestSelected} ${unit}`}
                                 </p>
                             </div>
 
@@ -2515,31 +2607,33 @@ export default function PrintNest() {
                                 <div className="flex items-center gap-1.5 shrink-0">
                                     <NumberField
                                         id="selected-longest"
-                                        label="Longest side of the selected photos in mm"
+                                        label={`Longest side of the selected photos in ${unit}`}
+                                        digits={digits}
                                         value={longestSelected}
-                                        min={MIN_SIDE_MM}
-                                        max={longestPossible}
+                                        min={longestMin}
+                                        max={longestMax}
                                         onChange={setSelectedLongest}
                                         className="w-16 h-10 text-center text-[1.375rem] !bg-white !rounded-[2px] border-[1.5px] !border-ink focus:!ring-2 focus:!ring-handle"
                                     />
-                                    <span className="text-[15px] font-semibold select-none">mm</span>
+                                    <span className="text-[15px] font-semibold select-none">{unit}</span>
                                 </div>
                                 <div className="flex-1 min-w-0 flex items-center land:w-44 land:flex-none xl:desk:w-48 xl:desk:flex-none">
-                                    <button onClick={() => setSelectedLongest(longestSelected - 5)} disabled={longestSelected <= MIN_SIDE_MM} aria-label="Smaller" className={`${ICON_BUTTON} tiny:hidden`}>
+                                    <button onClick={() => setSelectedLongest(longestSelected - bigStep)} disabled={longestSelected <= longestMin} aria-label="Smaller" className={`${ICON_BUTTON} tiny:hidden`}>
                                         <Minus className="w-4 h-4" />
                                     </button>
                                     <input
                                         type="range"
                                         aria-label="Size of the selected photos"
-                                        aria-valuetext={`${longestSelected} mm`}
-                                        min={MIN_SIDE_MM}
-                                        max={longestPossible}
+                                        aria-valuetext={`${longestSelected} ${unit}`}
+                                        step={step}
+                                        min={longestMin}
+                                        max={longestMax}
                                         value={longestSelected}
                                         onChange={(e) => setSelectedLongest(Number(e.target.value))}
-                                        style={rangeFill(longestSelected, MIN_SIDE_MM, longestPossible)}
+                                        style={rangeFill(longestSelected, longestMin, longestMax)}
                                         className={`${RANGE} min-w-0 flex-1`}
                                     />
-                                    <button onClick={() => setSelectedLongest(longestSelected + 5)} disabled={longestSelected >= longestPossible} aria-label="Bigger" className={`${ICON_BUTTON} tiny:hidden`}>
+                                    <button onClick={() => setSelectedLongest(longestSelected + bigStep)} disabled={longestSelected >= longestMax} aria-label="Bigger" className={`${ICON_BUTTON} tiny:hidden`}>
                                         <Plus className="w-4 h-4" />
                                     </button>
                                 </div>
@@ -2634,7 +2728,7 @@ export default function PrintNest() {
                     <dl className="on-paper bg-white text-fg divide-y-2 divide-dashed divide-line/25 text-base">
                         <div className="px-4 py-3 flex items-baseline justify-between gap-4">
                             <dt className={MUTED}>Paper size</dt>
-                            <dd className="font-semibold text-right">{currentPaper.label} <span className={`font-normal ${MUTED}`}>({currentPaper.sub})</span></dd>
+                            <dd className="font-semibold text-right">{currentPaper.label} <span className={`font-normal ${MUTED}`}>({size(currentPaper.width, currentPaper.height)})</span></dd>
                         </div>
                         <div className="px-4 py-3 flex items-baseline justify-between gap-4">
                             <dt className={MUTED}>Scale</dt>
@@ -2648,11 +2742,11 @@ export default function PrintNest() {
                     {shrunk.length > 0 && (
                         <p className="text-[15px] leading-snug px-4 py-3 border-2 border-dashed border-handle">
                             <strong className="font-semibold">{plural(shrunk.length, 'photo')} did not fit {currentPaper.label}</strong> and will print smaller:{' '}
-                            {shrunk[0].name} at {sizeMM(shrunk[0].width, shrunk[0].height)}{shrunk.length > 1 && ` and ${shrunk.length - 1} more`}.
+                            {shrunk[0].name} at {size(shrunk[0].width, shrunk[0].height)}{shrunk.length > 1 && ` and ${shrunk.length - 1} more`}.
                         </p>
                     )}
 
-                    <ToggleRow id="dialog-check-line" label="Print a 5 cm check line" hint={checkLineHint} checked={checkLine} onChange={setCheckLine} />
+                    <ToggleRow id="dialog-check-line" label={`Print a ${unit === 'mm' ? '5 cm' : '2 inch'} check line`} hint={checkLineHint} checked={checkLine} onChange={setCheckLine} />
 
                     <label className={`flex items-center gap-2.5 min-h-[2.75rem] text-[15px] cursor-pointer ${MUTED}`}>
                         <input type="checkbox" checked={!remindBeforePrint} onChange={(e) => setRemindBeforePrint(!e.target.checked)} className="w-5 h-5 accent-[#FF7A1A]" />
@@ -2743,5 +2837,6 @@ export default function PrintNest() {
                 }
             `}</style>
         </div>
+        </UnitContext.Provider>
     );
 }
