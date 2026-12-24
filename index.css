@@ -53,6 +53,12 @@
         overscroll-behavior-y: none;
     }
 
+    /* Pinching zooms the sheets (see app.tsx), not the whole app. If the browser
+       did zoom the page, leave it able to zoom back out. */
+    :where(html:not(.page-zoomed) *:not(input)) {
+        touch-action: pan-x pan-y;
+    }
+
     /* `dvh` keeps the layout correct while mobile browser chrome hides/shows.
        The `vh` line is the fallback for browsers without `dvh`. */
     .app-container {
@@ -150,6 +156,59 @@
         box-shadow: 0 0 0 calc(var(--px) * 3) #fff;
         outline: calc(var(--px) * 3) dashed theme('colors.handle');
         z-index: 30;
+    }
+
+    /* An empty space on the sheet that could take one more photo. */
+    .space-button {
+        background: repeating-linear-gradient(-45deg, rgb(255 122 26 / .2) 0 6px, rgb(255 122 26 / .07) 6px 12px);
+        outline: 2px dashed theme('colors.handle');
+        outline-offset: -2px;
+    }
+
+    .space-button:hover,
+    .space-button:focus-visible {
+        background: rgb(255 122 26 / .32);
+        outline-style: solid;
+    }
+
+    /* A photo taken off the sheet and kept on the mat beside it. */
+    .aside-sticker {
+        overflow: hidden;
+        background: #fff;
+        box-shadow: 0 0 0 3px #fff, 5px 7px 0 2px rgb(0 0 0 / .3);
+    }
+
+    .aside-sticker:hover,
+    .aside-sticker:focus-visible,
+    .aside-sticker.is-selected {
+        outline: 3px dashed theme('colors.handle');
+        outline-offset: 3px;
+    }
+
+    /* A real-life object laid on the sheet to compare with. */
+    .sheet-object {
+        outline: none;
+        filter: drop-shadow(2px 3px 0 rgb(0 0 0 / .35));
+    }
+
+    /* A small object still gets a full-size target for a finger. */
+    .sheet-object::before {
+        content: '';
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: max(100%, 2.75rem);
+        height: max(100%, 2.75rem);
+        transform: translate(-50%, -50%);
+    }
+
+    .sheet-object.is-active {
+        box-shadow: 0 0 0 2px theme('colors.ink'), 0 0 0 4px #fff;
+    }
+
+    /* See-through while it moves, to line it up with the photo under it. */
+    .sheet-object.is-dragged {
+        opacity: .75;
     }
 
     @media not all and (min-width: 768px) and (min-height: 500px) {
