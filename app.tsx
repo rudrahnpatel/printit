@@ -37,6 +37,13 @@ interface BinImage {
     rotated: boolean;
     scale: number; // Individual scale factor (default 1.0)
     name: string;
+    /** Set on a photo that was added to fill this empty space: it is sized to fit, and never moves the others. */
+    filler?: Space;
+}
+
+/** An empty area of a sheet, in mm from the corner of the printable area. */
+interface Space extends Rect {
+    page: number;
 }
 
 interface PackedImage extends BinImage {
@@ -212,6 +219,65 @@ const packBest = (sizes: Size[], sheet: Size, allowRotation: boolean) => {
     return best ?? [];
 };
 
+/** An empty space has to be at least this wide and high to be worth a photo. */
+const MIN_SPACE_MM = 25;
+const MAX_SPACES_PER_SHEET = 12;
+
+/** Largest size at which a photo fits in a space, sideways if that is allowed and bigger. */
+const fitInSpace = (photo: Size, space: Size, allowRotation: boolean) => {
+    const upright = Math.min(space.width / photo.width, space.height / photo.height);
+    const sideways = allowRotation ? Math.min(space.width / photo.height, space.height / photo.width) : 0;
+    const scale = Math.max(upright, sideways);
+    return { width: photo.width * scale, height: photo.height * scale, rotated: sideways > upright };
+};
+
+/** The empty areas of one sheet. Sheet and placed photos include the gap. */
+class Leftover {
+    private packer: Packer;
+    constructor(sheet: Size, private page: number, private gap: number) {
+        this.packer = new Packer(sheet.width, sheet.height);
+    }
+
+    fill(x: number, y: number, width: number, height: number) {
+        this.packer.splitFreeRects({ x, y, width: width + this.gap, height: height + this.gap });
+        this.packer.pruneFreeRects();
+    }
+
+    isEmpty(space: Rect) {
+        const slack = 0.001; // for rounding
+        return this.packer.freeRects.some((free) => (
+            space.x >= free.x - slack && space.y >= free.y - slack &&
+            space.x + space.width + this.gap <= free.x + free.width + slack &&
+            space.y + space.height + this.gap <= free.y + free.height + slack
+        ));
+    }
+
+    /** Areas that do not overlap, best one first, none with a side longer than `longest`. */
+    spaces(longest: number): Space[] {
+        const rest = new Leftover({ width: 0, height: 0 }, this.page, this.gap);
+        rest.packer.freeRects = [...this.packer.freeRects];
+        const found: Space[] = [];
+        while (found.length < MAX_SPACES_PER_SHEET) {
+            let best: Space | null = null;
+            let most = 0;
+            for (const free of rest.packer.freeRects) {
+                const width = Math.min(free.width - this.gap, longest);
+                const height = Math.min(free.height - this.gap, longest);
+                if (Math.min(width, height) < MIN_SPACE_MM) continue;
+                // Judged by how big an ordinary 3:2 photo could be, not by area: long slivers are no use.
+                const photo = fitInSpace({ width: 3, height: 2 }, { width, height }, true);
+                if (photo.width * photo.height <= most) continue;
+                most = photo.width * photo.height;
+                best = { page: this.page, x: free.x, y: free.y, width, height };
+            }
+            if (!best) break;
+            found.push(best);
+            rest.fill(best.x, best.y, best.width, best.height);
+        }
+        return found;
+    }
+}
+
 const PAPER_SIZES = {
     A4: { width: 210, height: 297, label: "A4", short: "A4" },
     Letter: { width: 215.9, height: 279.4, label: "Letter", short: "Letter" },
@@ -226,6 +292,7 @@ type PaperKey = keyof typeof PAPER_SIZES;
 type Unit = 'mm' | 'in';
 const UNIT_KEY = 'ezzprint-unit';
 const MM_PER_INCH = 25.4;
+const SPACES_KEY = 'ezzprint-spaces';
 const UnitContext = createContext<Unit>('mm');
 
 /** Everything about a unit that a number field, slider or text needs. */
@@ -988,6 +1055,39 @@ function SheetObject({ object, mm, pageWidth, pageHeight, active, scrollRef, onA
     );
 }
 
+function FillerTag() {
+    return <span className="shrink-0 px-1.5 py-1 rounded-[2px] bg-chalk text-ink border border-ink/40 text-xs leading-none font-semibold">Filler</span>;
+}
+
+/** An empty space on a sheet: click it, or drop a file on it, to add a photo that fits. */
+function SpaceButton({ space, left, top, mm, onPick, onDropFiles }: {
+    space: Space, left: number, top: number, /** Screen pixels per mm of paper. */ mm: number,
+    onPick: () => void, onDropFiles: (files: FileList) => void
+}) {
+    const text = sizeText(space.width, space.height, useContext(UnitContext));
+    const [width, height] = [space.width * mm, space.height * mm];
+    return (
+        <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onPick(); }}
+            onDrop={(e) => {
+                if (!e.dataTransfer.types.includes('Files')) return;
+                e.preventDefault();
+                e.stopPropagation(); // or it is added as an ordinary photo too
+                onDropFiles(e.dataTransfer.files);
+            }}
+            aria-label={`Add a photo to the empty space on sheet ${space.page + 1}, ${text}`}
+            title={`Add a photo that fits here (up to ${text})`}
+            className="space-button no-print absolute z-[32] flex flex-col items-center justify-center gap-1 overflow-hidden text-ink"
+            style={{ left: left * mm, top: top * mm, width, height }}
+        >
+            <Plus className="w-6 h-6 shrink-0 text-[#C24E00]" strokeWidth={2.5} aria-hidden="true" />
+            {width >= 84 && height >= 56 && <span className="font-display text-lg leading-none font-bold">Add photo</span>}
+            {width >= 104 && height >= 84 && <span className="text-sm leading-none tabular-nums">{text}</span>}
+        </button>
+    );
+}
+
 /** Printed in the bottom margin, so the real print size can be measured. */
 function CheckLine({ left, top }: { left: number, top: number }) {
     const { length, tick, text } = CHECK_LINE[useContext(UnitContext)];
@@ -1154,6 +1254,9 @@ export default function PrintNest() {
     const [unit, setUnit] = useState<Unit>(() => (readStored(UNIT_KEY) === 'in' ? 'in' : 'mm'));
     const { inMM, digits, step, bigStep } = UNITS[unit];
     const size = (w: number, h: number) => sizeText(w, h, unit);
+    const [showSpaces, setShowSpaces] = useState(() => readStored(SPACES_KEY) === 'on');
+    /** The space that the next picked photo is meant for. */
+    const pickForRef = useRef<Space | null>(null);
     const [checkLine, setCheckLine] = useState(() => readStored(CHECK_LINE_KEY) === 'on');
 
     // Real-life objects lying on the sheets to compare with (never printed)
@@ -1283,6 +1386,7 @@ export default function PrintNest() {
 
     useEffect(() => writeStored(REMIND_KEY, remindBeforePrint ? 'on' : 'off'), [remindBeforePrint]);
     useEffect(() => writeStored(UNIT_KEY, unit), [unit]);
+    useEffect(() => writeStored(SPACES_KEY, showSpaces ? 'on' : 'off'), [showSpaces]);
     useEffect(() => writeStored(CHECK_LINE_KEY, checkLine ? 'on' : 'off'), [checkLine]);
 
     const realScale = screenPxPerMM ? screenPxPerMM / pixelRatio / PX_PER_MM : 1;
@@ -1552,10 +1656,10 @@ export default function PrintNest() {
 
     // --- HANDLERS ---
 
-    const handleFileUpload = useCallback(async (files: FileList | File[] | null) => {
+    const handleFileUpload = useCallback(async (files: FileList | File[] | null, space: Space | null = null) => {
         if (!files || files.length === 0) return;
 
-        const fileList = Array.from(files);
+        const fileList = Array.from(files).slice(0, space ? 1 : undefined);
         setIsProcessing(true);
 
         // Index-keyed slots so the imported order matches the order picked,
@@ -1587,6 +1691,7 @@ export default function PrintNest() {
                         rotated: false,
                         scale: 1.0,
                         name: file.name,
+                        ...(space && { filler: space }),
                     };
                 } else {
                     // Decode failed: release the blob so it does not leak.
@@ -1608,7 +1713,7 @@ export default function PrintNest() {
         if (skipped > 0) {
             notify(`${plural(skipped, 'file')} skipped: not a readable photo.`);
         } else if (loaded.length > 0) {
-            notify(`${plural(loaded.length, 'photo')} added.`);
+            notify(space ? 'Photo added to the empty space.' : `${plural(loaded.length, 'photo')} added.`);
         }
     }, [notify]);
 
@@ -1624,7 +1729,14 @@ export default function PrintNest() {
         return () => window.removeEventListener('paste', onPaste);
     }, [handleFileUpload]);
 
-    const openFilePicker = () => fileInputRef.current?.click();
+    const pickFiles = (space: Space | null) => {
+        const input = fileInputRef.current;
+        if (!input) return;
+        pickForRef.current = space;
+        input.multiple = !space;
+        input.click();
+    };
+    const openFilePicker = () => pickFiles(null);
 
     const cycleTheme = () => setTheme((t) => THEME_ORDER[(THEME_ORDER.indexOf(t) + 1) % THEME_ORDER.length]);
 
@@ -1694,8 +1806,12 @@ export default function PrintNest() {
             : { width: targetSize * aspectRatio, height: targetSize };
     }, [useUniformSize, globalScale, targetSize]);
 
-    const packedPages = useMemo<PackedImage[][]>(() => {
-        if (images.length === 0) return [];
+    // With only fillers left there is nothing to fill around: they become ordinary photos.
+    const hasMain = images.some((img) => !img.filler);
+    const isFiller = (img: BinImage) => hasMain && !!img.filler;
+
+    const { packedPages, spaces } = useMemo<{ packedPages: PackedImage[][], spaces: Space[] }>(() => {
+        if (images.length === 0) return { packedPages: [], spaces: [] };
 
         const paper = PAPER_SIZES[paperSize];
         const safeMargin = clamp(margin, 0, maxMargin);
@@ -1704,7 +1820,7 @@ export default function PrintNest() {
         const printableHeight = Math.max(MIN_PRINTABLE_MM, paper.height - safeMargin * 2);
 
         // 1. Resolve each image to its physical print size
-        const todoList = images.map((img) => {
+        const todoList = images.filter((img) => !hasMain || !img.filler).map((img) => {
             const base = baseSize(img);
             let finalW = base.width * img.scale;
             let finalH = base.height * img.scale;
@@ -1736,7 +1852,7 @@ export default function PrintNest() {
             // The user's own order: never put a photo on a sheet before the previous one.
             : packInOrder(sizes.map((_, index) => index), sizes, sheet, allowRotation, undefined, false);
 
-        return pages.map((spots, pageIndex) => spots.map(({ index, x, y, rotated }) => {
+        const packed: PackedImage[][] = pages.map((spots, pageIndex) => spots.map(({ index, x, y, rotated }) => {
             const img = todoList[index];
             return {
                 ...img,
@@ -1748,7 +1864,45 @@ export default function PrintNest() {
                 renderHeight: rotated ? img.width : img.height,
             };
         }));
-    }, [images, paperSize, margin, gap, allowRotation, baseSize, sortStrategy, maxMargin]);
+
+        // 3. What is left over. Fillers go in there last, so they can never
+        // move or resize the photos above, or take up a new sheet.
+        const leftovers = packed.map((page, pageIndex) => {
+            const leftover = new Leftover(sheet, pageIndex, safeGap);
+            page.forEach((img) => leftover.fill(img.x, img.y, img.renderWidth, img.renderHeight));
+            return leftover;
+        });
+        const longest = Math.max(MIN_SPACE_MM, ...todoList.map((img) => Math.max(img.width, img.height)));
+        const place = (img: BinImage, space: Space) => {
+            const photo = { width: img.originalWidth, height: img.originalHeight };
+            const { width, height, rotated } = fitInSpace(photo, space, allowRotation);
+            const [renderWidth, renderHeight] = rotated ? [height, width] : [width, height];
+            packed[space.page].push({ ...img, x: space.x, y: space.y, width, height, rotated, pageIndex: space.page, renderWidth, renderHeight, clamped: false });
+            leftovers[space.page].fill(space.x, space.y, renderWidth, renderHeight);
+        };
+        const fillers = hasMain ? images.filter((img) => img.filler) : [];
+        const homeless = fillers.filter((img) => {
+            const space = img.filler!;
+            if (!leftovers[space.page]?.isEmpty(space)) return true;
+            place(img, space);
+            return false;
+        });
+        // The space it was added to is gone, after a change of size or paper:
+        // take the best other one, on the same sheet if possible.
+        homeless.forEach((img) => {
+            const photo = { width: img.originalWidth, height: img.originalHeight };
+            const area = (space: Space) => {
+                const { width, height } = fitInSpace(photo, space, allowRotation);
+                return width * height;
+            };
+            const home = Math.min(img.filler!.page, leftovers.length - 1);
+            const options = leftovers[home].spaces(longest);
+            const all = options.length > 0 ? options : leftovers.flatMap((leftover) => leftover.spaces(longest));
+            if (all.length > 0) place(img, all.reduce((best, space) => (area(space) > area(best) ? space : best)));
+        });
+
+        return { packedPages: packed, spaces: leftovers.flatMap((leftover) => leftover.spaces(longest)) };
+    }, [images, hasMain, paperSize, margin, gap, allowRotation, baseSize, sortStrategy, maxMargin]);
 
     // --- DERIVED ---
 
@@ -1769,10 +1923,10 @@ export default function PrintNest() {
         return {
             pages: packedPages.length,
             coverage: clamp(coverage, 0, 100),
-            saved: Math.max(0, images.length - packedPages.length),
+            saved: Math.max(0, placedById.size - packedPages.length),
             clamped: packedPages.some((page) => page.some((img) => img.clamped)),
         };
-    }, [packedPages, currentPaper, margin, maxMargin, images.length]);
+    }, [packedPages, placedById, currentPaper, margin, maxMargin]);
 
     const selection = images.filter((img) => selectedIds.includes(img.id));
     const selectedImage = selection.length === 1 ? selection[0] : undefined;
@@ -1852,6 +2006,9 @@ export default function PrintNest() {
         ? `Measure it on the print. If it is ${CHECK_LINE[unit].text}, every photo is the size shown here.`
         : `Needs a margin of at least ${lengthText(CHECK_LINE_MARGIN_MM, unit)} and a ${lengthText(CHECK_LINE[unit].length, unit)} wide print area.`;
     const shrunk = Array.from(placedById.values()).filter((img) => img.clamped);
+    /** Fillers for which there is no empty space any more. */
+    const leftOut = images.filter((img) => !placedById.has(img.id));
+    const leftOutText = `${plural(leftOut.length, 'filler')} no longer ${leftOut.length === 1 ? 'fits' : 'fit'}.`;
 
     /** Largest scale of an image that still fits on the paper. */
     const maxScale = (img: BinImage) => {
@@ -1877,18 +2034,23 @@ export default function PrintNest() {
         const { width, height } = baseSize(img);
         return Math.max(width, height);
     };
-    const longestSides = selection.map((img) => longestSide(img) * Math.min(img.scale, maxScale(img)));
+    const resizable = selection.filter((img) => !isFiller(img));
+    const longestSides = resizable.map((img) => longestSide(img) * Math.min(img.scale, maxScale(img)));
     const [shortestSelected, longestSelected] = [Math.min(...longestSides), Math.max(...longestSides)].map((mm) => inUnit(mm, unit));
-    const longestPossible = Math.floor(Math.max(MIN_SIDE_MM, ...selection.map((img) => longestSide(img) * maxScale(img))));
+    const longestPossible = Math.floor(Math.max(MIN_SIDE_MM, ...resizable.map((img) => longestSide(img) * maxScale(img))));
     const [longestMin, longestMax] = [inUnit(MIN_SIDE_MM, unit, Math.ceil), inUnit(longestPossible, unit, Math.floor)];
     /** In the chosen unit. */
     const setSelectedLongest = (length: number) => {
         const wanted = clamp(length, longestMin, longestMax) * inMM;
         setImages((prev) => prev.map((img) => (
-            selectedIds.includes(img.id) ? { ...img, scale: Math.min(wanted / longestSide(img), maxScale(img)) } : img
+            selectedIds.includes(img.id) && !isFiller(img) ? { ...img, scale: Math.min(wanted / longestSide(img), maxScale(img)) } : img
         )));
     };
     const resized = selection.some((img) => Math.round(img.scale * 100) !== 100);
+    /** From filling a space to an ordinary photo, sized and placed like the rest. */
+    const makeOrdinary = (ids: string[]) => {
+        setImages((prev) => prev.map((img) => (ids.includes(img.id) ? { ...img, filler: undefined } : img)));
+    };
     const resetSelected = () => {
         setImages((prev) => prev.map((img) => (selectedIds.includes(img.id) ? { ...img, scale: 1 } : img)));
     };
@@ -1914,6 +2076,26 @@ export default function PrintNest() {
     // Every fifth line of the mat is bold: 5 cm, or 1 inch.
     const matLine = (unit === 'mm' ? 10 : MM_PER_INCH / 5) * PX_PER_MM * previewScale;
     const unitSwitch = <UnitSwitch value={unit} onChange={setUnit} />;
+
+    /** In the edit bar, instead of the size controls. */
+    const fillerNote = (text: string) => (
+        <div className="order-last w-full flex items-center justify-between gap-3 land:order-none land:w-auto xl:desk:order-none xl:desk:w-auto">
+            <span className="flex items-center gap-2 text-[15px] leading-tight"><FillerTag />{text}</span>
+            <button type="button" onClick={() => makeOrdinary(selectedIds)} title="Size and place it like the other photos" className={`h-10 px-3 shrink-0 rounded-cut border-[1.5px] border-ink text-[15px] font-semibold hover:bg-ink/10 transition-colors ${FOCUS}`}>
+                Make normal
+            </button>
+        </div>
+    );
+
+    /** What to do with fillers that no longer fit. */
+    const leftOutButtons = ([
+        ['Make normal', 'Size and place like the other photos', makeOrdinary],
+        ['Remove', 'You can undo this', removeImages],
+    ] as const).map(([text, title, act]) => (
+        <button key={text} type="button" title={title} onClick={() => act(leftOut.map((img) => img.id))} className={`h-9 touch:h-10 px-3 shrink-0 rounded-cut border-[1.5px] border-current text-[15px] font-semibold hover:bg-line/10 transition-colors ${FOCUS}`}>
+            {text}
+        </button>
+    ));
 
     const zoomControls = (
         <>
@@ -1973,7 +2155,8 @@ export default function PrintNest() {
                 accept="image/*"
                 className="hidden"
                 onChange={(e) => {
-                    handleFileUpload(e.target.files);
+                    handleFileUpload(e.target.files, pickForRef.current);
+                    pickForRef.current = null;
                     e.target.value = ''; // allow re-picking the same file
                 }}
             />
@@ -2099,10 +2282,20 @@ export default function PrintNest() {
                                     />
                                     <p className={`text-sm leading-snug ${MUTED}`}>
                                         {sortStrategy === 'smart'
-                                            ? 'Fills every gap to use as few sheets as possible.'
+                                            ? 'Uses as few sheets as possible.'
                                             : 'Placed in the order shown under Photos.'}
                                     </p>
                                 </div>
+                                <ToggleRow
+                                    id="show-spaces"
+                                    label="Show empty spaces"
+                                    hint={!hasImages ? 'Marks where one more photo would fit'
+                                        : spaces.length === 0 ? 'No space left that is big enough for a photo'
+                                            : showSpaces ? 'Choose a marked space to add a photo that fits it'
+                                                : `There is room for ${spaces.length} more ${spaces.length === 1 ? 'photo' : 'photos'}`}
+                                    checked={showSpaces}
+                                    onChange={setShowSpaces}
+                                />
                             </section>
 
                             <section className={SECTION}>
@@ -2199,9 +2392,13 @@ export default function PrintNest() {
                                             >
                                                 <img src={img.src} alt="" draggable={false} className="w-12 h-12 shrink-0 object-cover bg-white border-2 border-white" />
                                                 <span className="flex-1 min-w-0">
-                                                    <span className="block text-[15px] font-semibold truncate">{img.name}</span>
+                                                    <span className="flex items-center gap-2 text-[15px] font-semibold">
+                                                        <span className="truncate">{img.name}</span>
+                                                        {isFiller(img) && <FillerTag />}
+                                                    </span>
                                                     <span className={`block text-sm tabular-nums truncate ${MUTED}`}>
                                                         {placed && size(placed.width, placed.height)}
+                                                        {!placed && <span className="text-danger font-semibold">No longer fits, won’t print</span>}
                                                         {placed && stats.pages > 1 && ` · Sheet ${placed.pageIndex + 1}`}
                                                         {img.scale !== 1 && ` · ${(img.scale * 100).toFixed(0)}%`}
                                                     </span>
@@ -2237,7 +2434,8 @@ export default function PrintNest() {
                 <div className="hidden desk:block px-6 pt-4 pb-6 border-t border-line/25 space-y-3">
                     {hasImages && (
                         <p className="text-base leading-snug">
-                            {plural(images.length, 'photo')} on {plural(stats.pages, 'sheet')}, {stats.coverage}% full.
+                            {plural(placedById.size, 'photo')} on {plural(stats.pages, 'sheet')}, {stats.coverage}% full.
+                            {leftOut.length > 0 && <strong className="block font-bold text-danger">{leftOutText}</strong>}
                             {stats.saved > 0 && <strong className="block font-bold">You save {plural(stats.saved, 'sheet')}.</strong>}
                         </p>
                     )}
@@ -2463,6 +2661,27 @@ export default function PrintNest() {
                                                     )}
                                                 </div>
                                             </div>
+                                            {showSpaces && spaces.filter((space) => space.page === pageIdx).map((space) => (
+                                                <SpaceButton
+                                                    key={`${space.x} ${space.y}`}
+                                                    space={space}
+                                                    left={space.x + safeMargin}
+                                                    top={space.y + safeMargin}
+                                                    mm={PX_PER_MM * previewScale}
+                                                    onPick={() => pickFiles(space)}
+                                                    onDropFiles={(files) => { setIsDraggingFile(false); handleFileUpload(files, space); }}
+                                                />
+                                            ))}
+                                            {showSpaces && pageImages.filter((img) => isFiller(img) && img.renderWidth * PX_PER_MM * previewScale >= 52).map((img) => (
+                                                <span
+                                                    key={img.id}
+                                                    aria-hidden="true"
+                                                    className="no-print absolute z-[33] pointer-events-none flex"
+                                                    style={{ left: (img.x + safeMargin) * PX_PER_MM * previewScale + 4, top: (img.y + safeMargin) * PX_PER_MM * previewScale + 4 }}
+                                                >
+                                                    <FillerTag />
+                                                </span>
+                                            ))}
                                             {objects.map(onPaper).filter((o) => o.page === pageIdx).map((object) => (
                                                 <SheetObject
                                                     key={object.kind}
@@ -2501,7 +2720,13 @@ export default function PrintNest() {
                     )}
 
                     {/* Toast. The live region stays mounted so changes are announced. */}
-                    <div role="status" aria-live="polite" className="no-print pointer-events-none absolute top-3 inset-x-3 z-[60] flex justify-center">
+                    <div role="status" aria-live="polite" className="no-print pointer-events-none absolute top-3 inset-x-3 z-[60] flex flex-col items-center gap-2">
+                        {leftOut.length > 0 && !dialog && (
+                            <div className="pointer-events-auto max-w-full flex flex-wrap items-center justify-center gap-x-4 gap-y-2 px-4 py-2 on-paper bg-white text-fg text-[15px] font-semibold border-2 border-dashed border-handle shadow-[4px_5px_0_rgb(0_0_0/.25)]">
+                                <span>{leftOutText}</span>
+                                <span className="flex gap-2">{leftOutButtons}</span>
+                            </div>
+                        )}
                         {notice && (
                             <div className="pointer-events-auto max-w-full flex items-center gap-1 pl-4 pr-1.5 min-h-[2.75rem] on-paper bg-white text-fg text-[15px] font-medium shadow-[4px_5px_0_rgb(0_0_0/.25)]">
                                 <span className="truncate pr-2">{notice.text}</span>
@@ -2546,6 +2771,7 @@ export default function PrintNest() {
                                 )}
                             </div>
 
+                            {isFiller(selectedImage) ? fillerNote(selectedPlaced ? 'Fits its space by itself' : 'No space for it now') : (
                             <div className="order-last w-full flex items-center gap-2 land:order-none land:w-auto xl:desk:order-none xl:desk:w-auto">
                                 {selectedPlaced && selectedBase && (
                                     <div role="group" aria-label={`Printed size in ${unit}`} className="flex items-center gap-1.5 shrink-0">
@@ -2588,6 +2814,7 @@ export default function PrintNest() {
                                     </button>
                                 </div>
                             </div>
+                            )}
                         </>) : (<>
                             <span aria-hidden="true" className="w-11 h-11 tiny:hidden shrink-0 flex items-center justify-center bg-white shadow-[3px_3px_0_#fff,3px_3px_0_1px_rgb(16_32_28/.35)] border border-ink/35 font-display text-2xl leading-none font-bold tabular-nums">
                                 {selection.length}
@@ -2597,12 +2824,13 @@ export default function PrintNest() {
                                     {selection.length === images.length ? 'All ' : ''}{plural(selection.length, 'photo')} selected
                                 </p>
                                 <p className={`text-sm tabular-nums truncate ${MUTED}`}>
-                                    {shortestSelected === longestSelected
+                                    {resizable.length > 0 && (shortestSelected === longestSelected
                                         ? `Longest side ${longestSelected} ${unit}`
-                                        : `Longest side ${shortestSelected} to ${longestSelected} ${unit}`}
+                                        : `Longest side ${shortestSelected} to ${longestSelected} ${unit}`)}
                                 </p>
                             </div>
 
+                            {resizable.length === 0 ? fillerNote('Fit their spaces by themselves') : (
                             <div className="order-last w-full flex items-center gap-2 land:order-none land:w-auto xl:desk:order-none xl:desk:w-auto">
                                 <div className="flex items-center gap-1.5 shrink-0">
                                     <NumberField
@@ -2638,6 +2866,7 @@ export default function PrintNest() {
                                     </button>
                                 </div>
                             </div>
+                            )}
                         </>)}
 
                         <div className="flex items-center shrink-0">
@@ -2743,6 +2972,13 @@ export default function PrintNest() {
                         <p className="text-[15px] leading-snug px-4 py-3 border-2 border-dashed border-handle">
                             <strong className="font-semibold">{plural(shrunk.length, 'photo')} did not fit {currentPaper.label}</strong> and will print smaller:{' '}
                             {shrunk[0].name} at {size(shrunk[0].width, shrunk[0].height)}{shrunk.length > 1 && ` and ${shrunk.length - 1} more`}.
+                        </p>
+                    )}
+
+                    {leftOut.length > 0 && (
+                        <p className="text-[15px] leading-snug px-4 py-3 border-2 border-dashed border-handle">
+                            <strong className="font-semibold">{leftOutText}</strong> {leftOut.length === 1 ? 'It' : 'They'} will not print.{' '}
+                            <span className="flex gap-2 mt-3">{leftOutButtons}</span>
                         </p>
                     )}
 
