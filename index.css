@@ -164,11 +164,7 @@
         filter: drop-shadow(2px 3px 0 rgb(0 0 0 / .35));
     }
 
-    .sheet-object.is-round {
-        border-radius: 50%;
-    }
-
-    /* A small coin still gets a full-size target for a finger. */
+    /* A small object still gets a full-size target for a finger. */
     .sheet-object::before {
         content: '';
         position: absolute;

@@ -202,14 +202,10 @@ const SHEET_LABEL_PX = 28;
 /** Thickness of the cm rulers along the top and left of each sheet. */
 const RULER_PX = 20;
 
-/** Everyday things of a known size, in mm. */
+/** Things that are the same size in most of the world, in mm. */
 const OBJECTS = {
-    // ISO/IEC 7810 ID-1: bank cards, PAN cards, licences and most college IDs.
-    card: { label: 'Bank card or college ID', tag: 'Card', width: 85.6, height: 53.98, size: '85.6 × 54 mm' },
-    // Every ₹10 coin design has this diameter.
-    coin: { label: '₹10 coin', tag: '₹10 coin', width: 27, height: 27, size: '27 mm across' },
-    // Mahatma Gandhi (New) Series, greenish yellow. Older ₹20 notes may differ.
-    note: { label: '₹20 note', tag: '₹20 note', width: 129, height: 63, size: '129 × 63 mm, new design' },
+    // ISO/IEC 7810 ID-1: bank cards, and many licences and student IDs.
+    card: { label: 'Bank card or student ID', tag: 'Card', width: 85.6, height: 53.98, size: '85.6 × 54 mm' },
     // 15 cm of scale, plus the blank ends that real rulers have.
     ruler: { label: '15 cm ruler', tag: 'Ruler', width: 156, height: 28, size: 'marked in mm' },
     passport: { label: 'Passport photo', tag: 'Passport photo', width: 35, height: 45, size: '35 × 45 mm' },
@@ -618,22 +614,6 @@ const ObjectDrawing = React.memo(function ObjectDrawing({ kind, className, style
                     <path d="M9 35H58M9 42H37" stroke="#10201C" strokeOpacity={0.55} strokeWidth={2.6} />
                 </>
             )}
-            {kind === 'coin' && (
-                <>
-                    <circle cx={13.5} cy={13.5} r={13.5} fill="#D9A441" />
-                    <circle cx={13.5} cy={13.5} r={12.6} fill="none" stroke="#8A6420" strokeWidth={0.4} />
-                    <circle cx={13.5} cy={13.5} r={8.6} fill="#D3DAD7" stroke="#8A6420" strokeWidth={0.4} />
-                    <text x={13.5} y={16.9} fontSize={9.5} fill="#10201C" {...text}>₹10</text>
-                </>
-            )}
-            {kind === 'note' && (
-                <>
-                    <rect width={w} height={h} fill="#CBD07A" />
-                    <rect x={3} y={3} width={w - 6} height={h - 6} fill="none" stroke="#7C8230" strokeWidth={0.8} />
-                    <circle cx={64.5} cy={31.5} r={20} fill="#B4BA5C" />
-                    <text x={64.5} y={40} fontSize={24} fill="#10201C" {...text}>₹20</text>
-                </>
-            )}
             {kind === 'ruler' && (
                 <>
                     <rect width={w} height={h} rx={1.5} fill="#F3D98B" fillOpacity={0.9} />
@@ -833,7 +813,7 @@ function SheetObject({ object, mm, pageWidth, pageHeight, active, scrollRef, onA
 
     const turn = object.turned ? { width: height * mm, height: width * mm, transform: `translate(${width * mm}px) rotate(90deg)`, transformOrigin: 'top left' } : { width: '100%', height: '100%' };
     // The controls go under the object, or over it near the end of the sheet.
-    const barWidth = object.kind === 'coin' ? 40 : 80;
+    const barWidth = 80;
     const below = (y + height) * mm + 52 < pageHeight * mm + 24;
     return (
         <div onClick={(e) => e.stopPropagation()} className="no-print">
@@ -848,7 +828,7 @@ function SheetObject({ object, mm, pageWidth, pageHeight, active, scrollRef, onA
                 onPointerCancel={(e) => endDrag(e, false)}
                 onFocus={onActivate}
                 onKeyDown={onKeyDown}
-                className={`sheet-object absolute touch-none select-none ${dragged ? 'cursor-grabbing z-[42] is-dragged' : `cursor-grab ${active ? 'z-[41]' : 'z-40'}`} ${object.kind === 'coin' ? 'is-round' : ''} ${active ? 'is-active' : ''}`}
+                className={`sheet-object absolute touch-none select-none ${dragged ? 'cursor-grabbing z-[42] is-dragged' : `cursor-grab ${active ? 'z-[41]' : 'z-40'}`} ${active ? 'is-active' : ''}`}
                 style={{ left: x * mm, top: y * mm, width: width * mm, height: height * mm }}
             >
                 <ObjectDrawing kind={object.kind} style={turn} />
@@ -862,11 +842,9 @@ function SheetObject({ object, mm, pageWidth, pageHeight, active, scrollRef, onA
                         top: below ? (y + height) * mm + 10 : y * mm - 50,
                     }}
                 >
-                    {object.kind !== 'coin' && (
-                        <button type="button" onClick={onTurn} aria-label={`Turn ${tag}`} title="Turn" className={ICON_BUTTON}>
-                            <RotateCw className="w-4 h-4" />
-                        </button>
-                    )}
+                    <button type="button" onClick={onTurn} aria-label={`Turn ${tag}`} title="Turn" className={ICON_BUTTON}>
+                        <RotateCw className="w-4 h-4" />
+                    </button>
                     <button type="button" onClick={onRemove} aria-label={`Remove ${tag}`} title="Remove" className={ICON_BUTTON}>
                         <X className="w-5 h-5" />
                     </button>
@@ -924,9 +902,7 @@ const SECONDARY = `h-11 px-4 rounded-cut border-[1.5px] border-line/50 text-[15p
 
 /** What to hold against the screen, and how. */
 const MATCH_WITH: { kind: Exclude<ObjectKind, 'passport'>, label: string, how: string, noun: string }[] = [
-    { kind: 'card', label: 'Card', how: 'Hold a bank card or PAN card sideways, flat on the drawing. A college ID works too if it is the size of a bank card.', noun: 'card' },
-    { kind: 'coin', label: 'Coin', how: 'Put a ₹10 coin flat on the drawing.', noun: 'coin' },
-    { kind: 'note', label: 'Note', how: 'Hold a new ₹20 note (the yellow-green one) sideways, flat on the drawing.', noun: 'note' },
+    { kind: 'card', label: 'Card', how: 'Hold a bank card sideways, flat on the drawing. A student ID works too if it is the size of a bank card.', noun: 'card' },
     { kind: 'ruler', label: 'Ruler', how: 'Hold any ruler against the drawing, with the zeros lined up.', noun: 'ruler' },
 ];
 
