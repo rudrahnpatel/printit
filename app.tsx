@@ -213,6 +213,9 @@ const OBJECTS = {
 type ObjectKind = keyof typeof OBJECTS;
 const RULER_END_MM = 3;
 
+/** Smallest longest side when several photos are resized together. */
+const MIN_SIDE_MM = 10;
+
 /** An object lying on a sheet to compare with. x/y: its top left corner in mm. */
 interface PlacedObject {
     kind: ObjectKind;
@@ -570,7 +573,7 @@ function EdgeTicks({ scale }: { scale: number }) {
 }
 
 /** The cut mark and size tag of the selected photo, at a constant on-screen size. */
-function CutMarks({ left, top, width, height, scale }: { left: number, top: number, width: number, height: number, scale: number }) {
+function CutMarks({ left, top, width, height, scale, scissors }: { left: number, top: number, width: number, height: number, scale: number, scissors: boolean }) {
     const w = width * PX_PER_MM * scale;
     const h = height * PX_PER_MM * scale;
     return (
@@ -579,9 +582,11 @@ function CutMarks({ left, top, width, height, scale }: { left: number, top: numb
             className="no-print absolute pointer-events-none z-[31]"
             style={{ left: `${left}mm`, top: `${top}mm`, width: w, height: h, transform: `scale(${1 / scale})`, transformOrigin: 'top left' }}
         >
-            <span className="absolute -top-3.5 -right-3.5 w-7 h-7 rounded-full bg-white text-[#C24E00] flex items-center justify-center">
-                <Scissors className="w-5 h-5" />
-            </span>
+            {scissors && (
+                <span className="absolute -top-3.5 -right-3.5 w-7 h-7 rounded-full bg-white text-[#C24E00] flex items-center justify-center">
+                    <Scissors className="w-5 h-5" />
+                </span>
+            )}
             {w >= 120 && h >= 48 && (
                 <span className="absolute left-2 bottom-2 px-2 py-1 bg-handle text-ink font-display text-lg leading-none font-bold tabular-nums whitespace-nowrap">
                     {sizeMM(width, height)}
@@ -987,7 +992,9 @@ export default function PrintNest() {
     const [globalScale, setGlobalScale] = useState(100); // %
 
     // Selection & UI State
-    const [selectedImageId, setSelectedImageId] = useState<string | null>(null);
+    const [selectedIds, setSelectedIds] = useState<string[]>([]);
+    /** Set while exactly one photo is selected. */
+    const selectedImageId = selectedIds.length === 1 ? selectedIds[0] : null;
     const [activeTab, setActiveTab] = useState<Tab>('settings');
     const [showMobilePanel, setShowMobilePanel] = useState(false);
     const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -1486,27 +1493,27 @@ export default function PrintNest() {
 
     const cycleTheme = () => setTheme((t) => THEME_ORDER[(THEME_ORDER.indexOf(t) + 1) % THEME_ORDER.length]);
 
-    const removeImage = useCallback((id: string) => {
-        const index = imagesRef.current.findIndex((img) => img.id === id);
-        if (index === -1) return;
-        const image = imagesRef.current[index];
-        setImages((prev) => prev.filter((img) => img.id !== id));
-        setSelectedImageId((current) => (current === id ? null : current));
-        notify(`Removed ${image.name}`, [{ image, index }]);
+    const removeImages = useCallback((ids: string[]) => {
+        const removed = imagesRef.current
+            .map((image, index) => ({ image, index }))
+            .filter(({ image }) => ids.includes(image.id));
+        if (removed.length === 0) return;
+        setImages((prev) => prev.filter((img) => !ids.includes(img.id)));
+        setSelectedIds((prev) => prev.filter((id) => !ids.includes(id)));
+        notify(`Removed ${removed.length === 1 ? removed[0].image.name : plural(removed.length, 'photo')}`, removed);
     }, [notify]);
-
-    const clearAll = () => {
-        const removed = images.map((image, index) => ({ image, index }));
-        setImages([]);
-        setSelectedImageId(null);
-        notify(`Removed ${plural(removed.length, 'photo')}`, removed);
-    };
 
     const updateImageScale = (id: string, newScale: number) => {
         setImages((prev) => prev.map((img) => (img.id === id ? { ...img, scale: newScale } : img)));
     };
 
-    const selectImage = (id: string) => setSelectedImageId(id);
+    /** With Ctrl, Cmd or Shift held, add the photo to the selection or take it out. */
+    const selectImage = (id: string, e: { ctrlKey: boolean, metaKey: boolean, shiftKey: boolean }) => {
+        const several = e.ctrlKey || e.metaKey || e.shiftKey;
+        setSelectedIds((prev) => (!several ? [id] : prev.includes(id) ? prev.filter((other) => other !== id) : [...prev, id]));
+    };
+
+    const selectAll = useCallback(() => setSelectedIds(imagesRef.current.map((img) => img.id)), []);
 
     // --- REORDERING ---
 
@@ -1532,8 +1539,8 @@ export default function PrintNest() {
     };
 
     const toggleMobileTab = (tab: Tab) => {
-        const visible = activeTab === tab && showMobilePanel && !selectedImageId;
-        setSelectedImageId(null); // the panel and the image editor share the same slot
+        const visible = activeTab === tab && showMobilePanel && selectedIds.length === 0;
+        setSelectedIds([]); // the panel and the image editor share the same slot
         setActiveTab(tab);
         setShowMobilePanel(!visible);
     };
@@ -1654,14 +1661,15 @@ export default function PrintNest() {
         };
     }, [packedPages, currentPaper, margin, maxMargin, images.length]);
 
-    const selectedImage = images.find((i) => i.id === selectedImageId);
+    const selection = images.filter((img) => selectedIds.includes(img.id));
+    const selectedImage = selection.length === 1 ? selection[0] : undefined;
     const selectedPlaced = selectedImageId ? placedById.get(selectedImageId) : undefined;
 
     const printNow = useCallback(() => {
         if (images.length === 0) return;
         setDialog(null);
         setShowMobilePanel(false);
-        setSelectedImageId(null);
+        setSelectedIds([]);
         // Let React flush the selection chrome out of the DOM before printing.
         setTimeout(() => window.print(), 120);
     }, [images.length]);
@@ -1677,22 +1685,33 @@ export default function PrintNest() {
         const onKeyDown = (e: KeyboardEvent) => {
             const target = e.target as HTMLElement | null;
             const typing = !!target && (
-                target.tagName === 'INPUT' || target.tagName === 'SELECT' ||
+                // Not sliders and switches: there is no text in those.
+                target.matches('input:not([type=range], [type=radio], [type=checkbox])') || target.tagName === 'SELECT' ||
                 target.tagName === 'TEXTAREA' || target.isContentEditable
             );
 
+            if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a' && !typing) {
+                e.preventDefault(); // or the browser marks all the text in the app
+                if (dialog) return;
+                // Delete is now meant for the photos, not for a compare object.
+                if (target?.closest('.sheet-object')) target.blur();
+                setActiveObject(null);
+                setCompareOpen(false);
+                selectAll();
+                return;
+            }
             if (dialog) return; // the dialog handles its own keys
             if (e.key === 'Escape') {
                 if (compareOpen) setCompareOpen(false);
                 else if (activeObject) setActiveObject(null);
-                else if (selectedImageId) setSelectedImageId(null);
+                else if (selectedIds.length > 0) setSelectedIds([]);
                 else setShowMobilePanel(false);
                 return;
             }
             if (typing) return;
-            if ((e.key === 'Delete' || e.key === 'Backspace') && selectedImageId) {
+            if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.length > 0) {
                 e.preventDefault();
-                removeImage(selectedImageId);
+                removeImages(selectedIds);
             }
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'p' && images.length > 0) {
                 e.preventDefault();
@@ -1701,7 +1720,7 @@ export default function PrintNest() {
         };
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-    }, [selectedImageId, showMobilePanel, removeImage, handlePrint, images.length, dialog, compareOpen, activeObject]);
+    }, [selectedIds, showMobilePanel, removeImages, selectAll, handlePrint, images.length, dialog, compareOpen, activeObject]);
 
     // --- RENDER ---
 
@@ -1710,7 +1729,7 @@ export default function PrintNest() {
     const safeMargin = clamp(margin, 0, maxMargin);
     const hasImages = images.length > 0;
     // On phones the image editor replaces the panel while an image is selected.
-    const mobilePanelOpen = showMobilePanel && !selectedImage;
+    const mobilePanelOpen = showMobilePanel && selection.length === 0;
     const selectedPercent = selectedImage ? Math.round(selectedImage.scale * 100) : 100;
 
     const printableWidth = currentPaper.width - safeMargin * 2;
@@ -1721,14 +1740,16 @@ export default function PrintNest() {
         : `Needs a margin of at least ${CHECK_LINE_MARGIN_MM} mm and a ${CHECK_LINE_MM} mm wide print area.`;
     const shrunk = Array.from(placedById.values()).filter((img) => img.clamped);
 
-    // Largest scale of the selected image that still fits on the paper.
+    /** Largest scale of an image that still fits on the paper. */
+    const maxScale = (img: BinImage) => {
+        const { width, height } = baseSize(img);
+        return Math.max(
+            Math.min(printableWidth / width, printableHeight / height),
+            allowRotation ? Math.min(printableHeight / width, printableWidth / height) : 0
+        );
+    };
     const selectedBase = selectedImage ? baseSize(selectedImage) : null;
-    const selectedMaxScale = selectedBase
-        ? Math.max(
-            Math.min(printableWidth / selectedBase.width, printableHeight / selectedBase.height),
-            allowRotation ? Math.min(printableHeight / selectedBase.width, printableWidth / selectedBase.height) : 0
-        )
-        : 1;
+    const selectedMaxScale = selectedImage ? maxScale(selectedImage) : 1;
     const setSelectedSide = (side: 'width' | 'height', mm: number) => {
         if (selectedImage && selectedBase) updateImageScale(selectedImage.id, Math.min(mm / selectedBase[side], selectedMaxScale));
     };
@@ -1736,6 +1757,25 @@ export default function PrintNest() {
 
     const setSelectedPercent = (percent: number) => {
         if (selectedImage) updateImageScale(selectedImage.id, clamp(percent, 10, 200) / 100);
+    };
+
+    // Several photos: one longest side for all of them, in mm.
+    const longestSide = (img: BinImage) => {
+        const { width, height } = baseSize(img);
+        return Math.max(width, height);
+    };
+    const longestSides = selection.map((img) => longestSide(img) * Math.min(img.scale, maxScale(img)));
+    const [shortestSelected, longestSelected] = [Math.min(...longestSides), Math.max(...longestSides)].map(round1);
+    const longestPossible = Math.floor(Math.max(MIN_SIDE_MM, ...selection.map((img) => longestSide(img) * maxScale(img))));
+    const setSelectedLongest = (mm: number) => {
+        const wanted = clamp(mm, MIN_SIDE_MM, longestPossible);
+        setImages((prev) => prev.map((img) => (
+            selectedIds.includes(img.id) ? { ...img, scale: Math.min(wanted / longestSide(img), maxScale(img)) } : img
+        )));
+    };
+    const resized = selection.some((img) => Math.round(img.scale * 100) !== 100);
+    const resetSelected = () => {
+        setImages((prev) => prev.map((img) => (selectedIds.includes(img.id) ? { ...img, scale: 1 } : img)));
     };
 
     const dropHandlers = {
@@ -1984,17 +2024,22 @@ export default function PrintNest() {
                         </div>
                     ) : (
                         <div className="space-y-3">
-                            <div className="flex justify-between items-center gap-2">
+                            <div className="flex flex-wrap justify-between items-center gap-x-2">
                                 <span className={`text-sm ${MUTED}`}>
                                     {sortStrategy === 'smart' ? 'Arranged for best fit' : 'Placed in this order'}
                                 </span>
-                                <span className="flex items-center gap-1 -mr-2 shrink-0 whitespace-nowrap">
+                                <span className="flex items-center gap-1 -mx-2 shrink-0 whitespace-nowrap">
+                                    {images.length > 1 && (
+                                        <button onClick={selectAll} title="Select all photos (Ctrl+A)" className={`h-9 px-2 rounded-cut text-[15px] font-semibold text-accent hover:bg-line/10 transition-colors ${FOCUS}`}>
+                                            Select all
+                                        </button>
+                                    )}
                                     {sortStrategy === 'smart' && (
                                         <button onClick={() => setSortStrategy('manual')} className={`h-9 px-2 rounded-cut text-[15px] font-semibold text-accent hover:bg-line/10 transition-colors ${FOCUS}`}>
                                             Reorder
                                         </button>
                                     )}
-                                    <button onClick={clearAll} className={`h-9 px-2 rounded-cut text-[15px] font-semibold text-danger hover:bg-line/10 transition-colors ${FOCUS}`}>
+                                    <button onClick={() => removeImages(images.map((img) => img.id))} className={`h-9 px-2 rounded-cut text-[15px] font-semibold text-danger hover:bg-line/10 transition-colors ${FOCUS}`}>
                                         Clear all
                                     </button>
                                 </span>
@@ -2013,8 +2058,8 @@ export default function PrintNest() {
                                             onDragEnter={() => { dragOverItem.current = index; }}
                                             onDragEnd={handleSort}
                                             onDragOver={(e) => e.preventDefault()}
-                                            className={`flex items-center gap-1.5 -mx-2 px-2 py-2 border-b border-line/25 transition-colors
-                                                ${selectedImageId === img.id ? 'bg-handle/20' : 'hover:bg-line/10'}
+                                            className={`select-none flex items-center gap-1.5 -mx-2 px-2 py-2 border-b border-line/25 transition-colors
+                                                ${selectedIds.includes(img.id) ? 'bg-handle/20' : 'hover:bg-line/10'}
                                                 ${dragIndex === index ? 'opacity-50' : ''}`}
                                         >
                                             {manual && (
@@ -2024,7 +2069,8 @@ export default function PrintNest() {
                                             )}
 
                                             <button
-                                                onClick={() => selectImage(img.id)}
+                                                onClick={(e) => selectImage(img.id, e)}
+                                                aria-pressed={selectedIds.includes(img.id)}
                                                 className={`flex items-center gap-3 flex-1 min-w-0 text-left rounded-cut ${FOCUS}`}
                                             >
                                                 <img src={img.src} alt="" className="w-12 h-12 shrink-0 object-cover bg-white border-2 border-white" />
@@ -2049,7 +2095,7 @@ export default function PrintNest() {
                                                 </div>
                                             )}
                                             <button
-                                                onClick={() => removeImage(img.id)}
+                                                onClick={() => removeImages([img.id])}
                                                 aria-label={`Remove ${img.name}`}
                                                 className={`h-10 w-10 shrink-0 flex items-center justify-center rounded-cut hover:text-danger hover:bg-line/15 transition-colors ${FOCUS}`}
                                             >
@@ -2124,8 +2170,8 @@ export default function PrintNest() {
                     <div
                         ref={scrollRef}
                         onScroll={alignMat}
-                        onClick={() => { setSelectedImageId(null); setActiveObject(null); }}
-                        className={`print-scroll preview-scroll h-full overflow-auto flex mat-grid px-4 desk:px-8 pt-3 desk:pt-6 desk:pb-8 ${mobilePanelOpen || selectedImage ? 'pb-3' : 'pb-16 land:pb-3'}`}
+                        onClick={() => { setSelectedIds([]); setActiveObject(null); }}
+                        className={`print-scroll preview-scroll select-none h-full overflow-auto flex mat-grid px-4 desk:px-8 pt-3 desk:pt-6 desk:pb-8 ${mobilePanelOpen || selection.length > 0 ? 'pb-3' : 'pb-16 land:pb-3'}`}
                     >
                         {!hasImages ? (
                             <button
@@ -2236,15 +2282,15 @@ export default function PrintNest() {
                                                             role="button"
                                                             tabIndex={0}
                                                             aria-label={`Select ${img.name}`}
-                                                            aria-pressed={selectedImageId === img.id}
-                                                            onClick={(e) => { e.stopPropagation(); selectImage(img.id); }}
+                                                            aria-pressed={selectedIds.includes(img.id)}
+                                                            onClick={(e) => { e.stopPropagation(); selectImage(img.id, e); }}
                                                             onKeyDown={(e) => {
                                                                 if (e.key === 'Enter' || e.key === ' ') {
                                                                     e.preventDefault();
-                                                                    selectImage(img.id);
+                                                                    selectImage(img.id, e);
                                                                 }
                                                             }}
-                                                            className={`sheet-item absolute overflow-hidden cursor-pointer ${selectedImageId === img.id ? 'is-selected' : ''}`}
+                                                            className={`sheet-item absolute overflow-hidden cursor-pointer ${selectedIds.includes(img.id) ? 'is-selected' : ''}`}
                                                             style={{
                                                                 left: `${img.x + safeMargin}mm`,
                                                                 top: `${img.y + safeMargin}mm`,
@@ -2273,15 +2319,17 @@ export default function PrintNest() {
                                                         </div>
                                                     ))}
 
-                                                    {marked && (
+                                                    {pageImages.filter((img) => selectedIds.includes(img.id)).map((img) => (
                                                         <CutMarks
-                                                            left={marked.x + safeMargin}
-                                                            top={marked.y + safeMargin}
-                                                            width={marked.renderWidth}
-                                                            height={marked.renderHeight}
+                                                            key={img.id}
+                                                            left={img.x + safeMargin}
+                                                            top={img.y + safeMargin}
+                                                            width={img.renderWidth}
+                                                            height={img.renderHeight}
                                                             scale={previewScale}
+                                                            scissors={img === marked}
                                                         />
-                                                    )}
+                                                    ))}
 
                                                     {/* One line is enough: all sheets print at the same scale. */}
                                                     {checkLine && checkLineFits && pageIdx === 0 && (
@@ -2309,7 +2357,7 @@ export default function PrintNest() {
                                     );
                                 })}
                                 {/* Room to scroll the last sheet clear of the floating editor. */}
-                                {selectedImage && <div className="hidden desk:block no-print w-full h-24 xl:h-14" aria-hidden="true" />}
+                                {selection.length > 0 && <div className="hidden desk:block no-print w-full h-24 xl:h-14" aria-hidden="true" />}
                             </div>
                         )}
                     </div>
@@ -2317,7 +2365,7 @@ export default function PrintNest() {
                     {/* Phone zoom pill */}
                     {hasImages && !mobilePanelOpen && (
                         <div className="desk:hidden no-print absolute z-[45] bottom-3 right-3 flex items-center p-1 rounded-cut bg-panel shadow-[3px_4px_0_rgb(0_0_0/.25)]">
-                            {!selectedImage && zoomControls}
+                            {selection.length === 0 && zoomControls}
                             {compareButton}
                         </div>
                     )}
@@ -2346,72 +2394,122 @@ export default function PrintNest() {
 
                 {/* --- IMAGE EDITOR: floats over the preview on desktop, docks
                     under it on phones, so the image stays in sight. --- */}
-                {selectedImage && (
+                {selection.length > 0 && (
                     <section
-                        aria-label={`Edit ${selectedImage.name}`}
+                        aria-label={`Edit ${selectedImage ? selectedImage.name : plural(selection.length, 'photo')}`}
                         className="on-steel no-print relative shrink-0 z-40 bg-steel text-fg px-3 pt-4 pb-2 flex flex-wrap items-center gap-x-3 gap-y-1
                             land:flex-nowrap
                             desk:absolute desk:bottom-4 desk:left-1/2 desk:-translate-x-1/2 desk:w-[min(28rem,calc(100%-2rem))] xl:desk:w-[min(54rem,calc(100%-2rem))]
                             desk:rounded-cut desk:shadow-[5px_6px_0_rgb(0_0_0/.3)] xl:desk:flex-nowrap"
                     >
                         <EdgeTicks scale={previewScale} />
-                        <img src={selectedImage.src} alt="" className="w-11 h-11 tiny:hidden shrink-0 object-cover bg-white border-2 border-white" />
-                        <div className="flex-1 min-w-0">
-                            <p className="text-base leading-tight font-bold truncate">{selectedImage.name}</p>
-                            {selectedPlaced && (
-                                <p className={`text-sm tabular-nums truncate ${MUTED}`}>
-                                    {selectedPlaced.clamped && (
-                                        <span className="text-accent font-semibold">
-                                            <AlertCircle className="inline w-3 h-3 -mt-0.5" aria-hidden="true" /> Largest that fits ·{' '}
-                                        </span>
-                                    )}
-                                    {selectedLike && `Like ${selectedLike} · `}
-                                    {sizeInches(selectedPlaced.width, selectedPlaced.height)}
-                                </p>
-                            )}
-                        </div>
+                        {selectedImage ? (<>
+                            <img src={selectedImage.src} alt="" className="w-11 h-11 tiny:hidden shrink-0 object-cover bg-white border-2 border-white" />
+                            <div className="flex-1 min-w-0">
+                                <p className="text-base leading-tight font-bold truncate">{selectedImage.name}</p>
+                                {selectedPlaced && (
+                                    <p className={`text-sm tabular-nums truncate ${MUTED}`}>
+                                        {selectedPlaced.clamped && (
+                                            <span className="text-accent font-semibold">
+                                                <AlertCircle className="inline w-3 h-3 -mt-0.5" aria-hidden="true" /> Largest that fits ·{' '}
+                                            </span>
+                                        )}
+                                        {selectedLike && `Like ${selectedLike} · `}
+                                        {sizeInches(selectedPlaced.width, selectedPlaced.height)}
+                                    </p>
+                                )}
+                            </div>
 
-                        <div className="order-last w-full flex items-center gap-2 land:order-none land:w-auto xl:desk:order-none xl:desk:w-auto">
-                            {selectedPlaced && selectedBase && (
-                                <div role="group" aria-label="Printed size in mm" className="flex items-center gap-1.5 shrink-0">
-                                    {(['width', 'height'] as const).map((side) => (
-                                        <React.Fragment key={side}>
-                                            {side === 'height' && <span className="text-[15px] font-semibold">×</span>}
-                                            <NumberField
-                                                id={`selected-${side}`}
-                                                label={`Printed ${side} in mm`}
-                                                value={round1(selectedPlaced[side])}
-                                                min={round1(selectedBase[side] * 0.1)}
-                                                max={Math.floor(selectedBase[side] * selectedMaxScale * 10) / 10}
-                                                onChange={(mm) => setSelectedSide(side, mm)}
-                                                className="w-16 h-10 text-center text-[1.375rem] !bg-white !rounded-[2px] border-[1.5px] !border-ink focus:!ring-2 focus:!ring-handle"
-                                            />
-                                        </React.Fragment>
-                                    ))}
+                            <div className="order-last w-full flex items-center gap-2 land:order-none land:w-auto xl:desk:order-none xl:desk:w-auto">
+                                {selectedPlaced && selectedBase && (
+                                    <div role="group" aria-label="Printed size in mm" className="flex items-center gap-1.5 shrink-0">
+                                        {(['width', 'height'] as const).map((side) => (
+                                            <React.Fragment key={side}>
+                                                {side === 'height' && <span className="text-[15px] font-semibold">×</span>}
+                                                <NumberField
+                                                    id={`selected-${side}`}
+                                                    label={`Printed ${side} in mm`}
+                                                    value={round1(selectedPlaced[side])}
+                                                    min={round1(selectedBase[side] * 0.1)}
+                                                    max={Math.floor(selectedBase[side] * selectedMaxScale * 10) / 10}
+                                                    onChange={(mm) => setSelectedSide(side, mm)}
+                                                    className="w-16 h-10 text-center text-[1.375rem] !bg-white !rounded-[2px] border-[1.5px] !border-ink focus:!ring-2 focus:!ring-handle"
+                                                />
+                                            </React.Fragment>
+                                        ))}
+                                        <span className="text-[15px] font-semibold select-none">mm</span>
+                                    </div>
+                                )}
+                                <div className="flex-1 min-w-0 flex items-center land:w-44 land:flex-none xl:desk:w-48 xl:desk:flex-none">
+                                    <button onClick={() => setSelectedPercent(selectedPercent - 5)} disabled={selectedPercent <= 10} aria-label="Smaller" className={`${ICON_BUTTON} tiny:hidden`}>
+                                        <Minus className="w-4 h-4" />
+                                    </button>
+                                    <input
+                                        type="range"
+                                        aria-label="Photo size"
+                                        aria-valuetext={`${selectedPercent}%`}
+                                        min={10}
+                                        max={200}
+                                        step={5}
+                                        value={selectedPercent}
+                                        onChange={(e) => setSelectedPercent(Number(e.target.value))}
+                                        style={rangeFill(selectedPercent, 10, 200)}
+                                        className={`${RANGE} min-w-0 flex-1`}
+                                    />
+                                    <button onClick={() => setSelectedPercent(selectedPercent + 5)} disabled={selectedPercent >= 200} aria-label="Bigger" className={`${ICON_BUTTON} tiny:hidden`}>
+                                        <Plus className="w-4 h-4" />
+                                    </button>
+                                </div>
+                            </div>
+                        </>) : (<>
+                            <span aria-hidden="true" className="w-11 h-11 tiny:hidden shrink-0 flex items-center justify-center bg-white shadow-[3px_3px_0_#fff,3px_3px_0_1px_rgb(16_32_28/.35)] border border-ink/35 font-display text-2xl leading-none font-bold tabular-nums">
+                                {selection.length}
+                            </span>
+                            <div className="flex-1 min-w-0 pl-1 tiny:pl-0">
+                                <p className="text-base leading-tight font-bold truncate">
+                                    {selection.length === images.length ? 'All ' : ''}{plural(selection.length, 'photo')} selected
+                                </p>
+                                <p className={`text-sm tabular-nums truncate ${MUTED}`}>
+                                    {shortestSelected === longestSelected
+                                        ? `Longest side ${longestSelected} mm`
+                                        : `Longest side ${shortestSelected} to ${longestSelected} mm`}
+                                </p>
+                            </div>
+
+                            <div className="order-last w-full flex items-center gap-2 land:order-none land:w-auto xl:desk:order-none xl:desk:w-auto">
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                    <NumberField
+                                        id="selected-longest"
+                                        label="Longest side of the selected photos in mm"
+                                        value={longestSelected}
+                                        min={MIN_SIDE_MM}
+                                        max={longestPossible}
+                                        onChange={setSelectedLongest}
+                                        className="w-16 h-10 text-center text-[1.375rem] !bg-white !rounded-[2px] border-[1.5px] !border-ink focus:!ring-2 focus:!ring-handle"
+                                    />
                                     <span className="text-[15px] font-semibold select-none">mm</span>
                                 </div>
-                            )}
-                            <div className="flex-1 min-w-0 flex items-center land:w-44 land:flex-none xl:desk:w-48 xl:desk:flex-none">
-                                <button onClick={() => setSelectedPercent(selectedPercent - 5)} disabled={selectedPercent <= 10} aria-label="Smaller" className={`${ICON_BUTTON} tiny:hidden`}>
-                                    <Minus className="w-4 h-4" />
-                                </button>
-                                <input
-                                    type="range"
-                                    aria-label="Photo size"
-                                    aria-valuetext={`${selectedPercent}%`}
-                                    min={10}
-                                    max={200}
-                                    step={5}
-                                    value={selectedPercent}
-                                    onChange={(e) => setSelectedPercent(Number(e.target.value))}
-                                    style={rangeFill(selectedPercent, 10, 200)}
-                                    className={`${RANGE} min-w-0 flex-1`}
-                                />
-                                <button onClick={() => setSelectedPercent(selectedPercent + 5)} disabled={selectedPercent >= 200} aria-label="Bigger" className={`${ICON_BUTTON} tiny:hidden`}>
-                                    <Plus className="w-4 h-4" />
-                                </button>
+                                <div className="flex-1 min-w-0 flex items-center land:w-44 land:flex-none xl:desk:w-48 xl:desk:flex-none">
+                                    <button onClick={() => setSelectedLongest(longestSelected - 5)} disabled={longestSelected <= MIN_SIDE_MM} aria-label="Smaller" className={`${ICON_BUTTON} tiny:hidden`}>
+                                        <Minus className="w-4 h-4" />
+                                    </button>
+                                    <input
+                                        type="range"
+                                        aria-label="Size of the selected photos"
+                                        aria-valuetext={`${longestSelected} mm`}
+                                        min={MIN_SIDE_MM}
+                                        max={longestPossible}
+                                        value={longestSelected}
+                                        onChange={(e) => setSelectedLongest(Number(e.target.value))}
+                                        style={rangeFill(longestSelected, MIN_SIDE_MM, longestPossible)}
+                                        className={`${RANGE} min-w-0 flex-1`}
+                                    />
+                                    <button onClick={() => setSelectedLongest(longestSelected + 5)} disabled={longestSelected >= longestPossible} aria-label="Bigger" className={`${ICON_BUTTON} tiny:hidden`}>
+                                        <Plus className="w-4 h-4" />
+                                    </button>
+                                </div>
                             </div>
-                        </div>
+                        </>)}
 
                         <div className="flex items-center shrink-0">
                             <button
@@ -2423,13 +2521,13 @@ export default function PrintNest() {
                             >
                                 <Ruler className="w-4 h-4" />
                             </button>
-                            <button onClick={() => setSelectedPercent(100)} disabled={selectedPercent === 100} aria-label="Reset size" title="Reset size" className={`${ICON_BUTTON} ${selectedPercent === 100 ? 'max-desk:hidden' : ''}`}>
+                            <button onClick={resetSelected} disabled={!resized} aria-label="Reset size" title="Reset size" className={`${ICON_BUTTON} ${resized ? '' : 'max-desk:hidden'}`}>
                                 <RotateCcw className="w-4 h-4" />
                             </button>
-                            <button onClick={() => removeImage(selectedImage.id)} aria-label="Remove photo" title="Remove photo" className={`${ICON_BUTTON} !text-danger`}>
+                            <button onClick={() => removeImages(selectedIds)} aria-label={selectedImage ? 'Remove photo' : 'Remove photos'} title={selectedImage ? 'Remove photo' : 'Remove photos'} className={`${ICON_BUTTON} !text-danger`}>
                                 <Trash2 className="w-4 h-4" />
                             </button>
-                            <button onClick={() => setSelectedImageId(null)} aria-label="Done" title="Done" className={ICON_BUTTON}>
+                            <button onClick={() => setSelectedIds([])} aria-label="Done" title="Done" className={ICON_BUTTON}>
                                 <X className="w-5 h-5" />
                             </button>
                         </div>
